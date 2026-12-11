@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banners/github-readme/showcase-ui-1200x400.png" alt="UPI-Hub — Asisten Akademik & Analitik Studi Mahasiswa" width="100%">
+</p>
+
 # UPI-Hub — Asisten Akademik & Analitik Studi Mahasiswa (C++17 + Python)
 
 **UPI-Hub** adalah aplikasi desktop Windows berbasis **C++17** dan **Python 3** untuk membantu mahasiswa UPI memantau tugas, absensi, materi kuliah, proyeksi IPK, dan simulasi risiko studi secara terpadu.

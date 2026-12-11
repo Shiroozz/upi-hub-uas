@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Preview 4 Arah Banner GitHub README · UPI-Hub (1200 × 400)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=JetBrains+Mono:wght@500;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --brand: #F05228;
+    --brand-dark: #D1381B;
+    --gh-bg: #FFFFFF;
+    --gh-card: #F6F8FA;
+    --gh-text: #1F2328;
+    --gh-muted: #656D76;
+    --gh-border: #D0D7DE;
+  }
+  body.dark {
+    --gh-bg: #0D1117;
+    --gh-card: #161B22;
+    --gh-text: #E6EDF3;
+    --gh-muted: #8B949E;
+    --gh-border: #30363D;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: 'DM Sans', 'Segoe UI', system-ui, sans-serif;
+    background: var(--gh-bg);
+    color: var(--gh-text);
+    transition: background .2s, color .2s;
+  }
+
+  .toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: var(--gh-card);
+    border-bottom: 1px solid var(--gh-border);
+    padding: 12px 24px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .toolbar h1 {
+    margin: 0;
+    font-family: 'Space Grotesk', 'Segoe UI', sans-serif;
+    font-size: 15px;
+    font-weight: 700;
+  }
+  .toolbar p { margin: 2px 0 0; font-size: 12px; color: var(--gh-muted); }
+  .mode-group {
+    display: inline-flex;
+    border: 1px solid var(--gh-border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--gh-bg);
+  }
+  .mode-btn {
+    border: none;
+    background: transparent;
+    color: var(--gh-muted);
+    padding: 7px 14px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .mode-btn.active { background: var(--brand); color: #FFFFFF; }
+
+  .wrap {
+    max-width: 1248px;
+    margin: 0 auto;
+    padding: 28px 24px 56px;
+    display: flex;
+    flex-direction: column;
+    gap: 40px;
+  }
+  .option-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .option-head h2 {
+    margin: 0;
+    font-family: 'Space Grotesk', 'Segoe UI', sans-serif;
+    font-size: 17px;
+    font-weight: 700;
+  }
+  .option-meta {
+    font-size: 12px;
+    color: var(--gh-muted);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+  }
+  .option-desc {
+    margin: 0 0 12px;
+    font-size: 13px;
+    color: var(--gh-muted);
+    line-height: 1.5;
+  }
+  .canvas-frame {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--gh-border);
+    border-radius: 14px;
+    padding: 10px;
+    background: var(--gh-card);
+  }
+  .banner {
+    width: 1200px;
+    height: 400px;
+    border-radius: 10px;
+    position: relative;
+    overflow: hidden;
+    flex-shrink: 0;
+    box-shadow: 0 12px 32px rgba(15, 23, 42, .12);
+  }
+
+  /* =========================================================
+     OPSI 1: Showcase UI Asli UPI-Hub (1200x400)
+     ========================================================= */
+  .b-ui {
+    background: linear-gradient(135deg, #FFFFFF 0%, #F8FAFC 100%);
+    color: #0F172A;
+    border: 1px solid #E2E8F0;
+    display: grid;
+    grid-template-columns: 48% 52%;
+    align-items: center;
+  }
+  .b-ui::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    width: 7px;
+    background: #F05228;
+  }
+  .b-ui .left {
+    padding: 44px 30px 44px 58px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    height: 100%;
+  }
+  .ui-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .ui-brand-ico {
+    width: 34px; height: 34px;
+    border-radius: 9px;
+    background: #FFF1EC;
+    border: 1px solid #FAD3C8;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .ui-brand-ico img { width: 18px; height: 18px; }
+  .ui-brand span {
+    font-family: 'Space Grotesk', sans-serif;
+    font-weight: 700;
+    font-size: 16px;
+    color: #0F172A;
+  }
+  .b-ui h3 {
+    margin: 0;
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 52px;
+    font-weight: 700;
+    line-height: 1.03;
+    letter-spacing: -.035em;
+    color: #0F172A;
+  }
+  .b-ui .sub {
+    margin: 12px 0 0;
+    font-size: 16.5px;
+    line-height: 1.48;
+    color: #475569;
+    max-width: 470px;
+  }
+  .ui-badge {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    height: 36px;
+    padding: 0 14px;
+    border-radius: 999px;
+    background: #0F172A;
+    color: #FFFFFF;
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .b-ui .right {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 26px 40px 26px 10px;
+    perspective: 1100px;
+  }
+  .shot-frame {
+    width: 100%;
+    height: 332px;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid #CBD5E1;
+    background: #FFFFFF;
+    transform: rotateY(-9deg) rotateX(2deg);
+    box-shadow: 20px 22px 46px rgba(15, 23, 42, .18), 0 2px 6px rgba(15, 23, 42, .08);
+  }
+  .shot-frame img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: left top;
+    display: block;
+  }
+
+  /* =========================================================
+     OPSI 2: Minimalis Tech ala Vercel / Linear (1200x400)
+     ========================================================= */
+  .b-lin {
+    background: #09090B;
+    color: #FAFAFA;
+    border: 1px solid #27272A;
+    padding: 48px 68px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .b-lin::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, .045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, .045) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse at 55% 40%, #000 30%, transparent 80%);
+    pointer-events: none;
+  }
+  .b-lin::after {
+    content: "";
+    position: absolute;
+    width: 680px; height: 340px;
+    top: -170px; right: -80px;
+    background: radial-gradient(circle, rgba(240, 82, 40, .24) 0%, rgba(240, 82, 40, .06) 45%, transparent 72%);
+    pointer-events: none;
+  }
+  .b-lin > * { position: relative; z-index: 2; }
+  .lin-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .lin-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,.14);
+    background: rgba(255,255,255,.04);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: 11.5px;
+    color: #D4D4D8;
+  }
+  .lin-dot { width: 7px; height: 7px; border-radius: 50%; background: #F05228; box-shadow: 0 0 10px #F05228; }
+  .lin-ver { font-family: 'JetBrains Mono', Consolas, monospace; font-size: 12px; color: #71717A; }
+  .b-lin h3 {
+    margin: 0;
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 64px;
+    font-weight: 700;
+    line-height: 1.02;
+    letter-spacing: -.04em;
+    background: linear-gradient(180deg, #FFFFFF 0%, #A1A1AA 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .b-lin .sub {
+    margin: 12px 0 0;
+    font-size: 18px;
+    color: #A1A1AA;
+    max-width: 680px;
+    line-height: 1.45;
+  }
+  .lin-bar {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    border: 1px solid rgba(255,255,255,.10);
+    border-radius: 8px;
+    background: rgba(24, 24, 27, .72);
+    overflow: hidden;
+  }
+  .lin-cell {
+    padding: 10px 14px;
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: 12px;
+    color: #D4D4D8;
+    border-right: 1px solid rgba(255,255,255,.08);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .lin-cell:last-child { border-right: none; }
+  .lin-cell b { color: #F05228; font-weight: 600; }
+
+  /* =========================================================
+     OPSI 3: Bespoke 3D Sculptural Artwork (1200x400)
+     ========================================================= */
+  .b-3d {
+    background: #0B0F17;
+    color: #FFFFFF;
+    border: 1px solid #1E293B;
+  }
+  .b-3d > img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .b-3d .scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(11,15,23,.92) 0%, rgba(11,15,23,.68) 46%, rgba(11,15,23,.05) 78%);
+  }
+  .b-3d .inner {
+    position: relative;
+    z-index: 2;
+    height: 100%;
+    padding: 46px 64px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .b3d-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: .08em;
+    color: #E2E8F0;
+  }
+  .b3d-mark {
+    width: 30px; height: 30px;
+    border-radius: 8px;
+    background: #F05228;
+    color: #FFFFFF;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .b-3d h3 {
+    margin: 0;
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 62px;
+    font-weight: 700;
+    line-height: 1.02;
+    letter-spacing: -.035em;
+    color: #FFFFFF;
+    max-width: 560px;
+  }
+  .b-3d .sub {
+    margin: 12px 0 0;
+    font-size: 17px;
+    color: #CBD5E1;
+    line-height: 1.48;
+    max-width: 500px;
+  }
+  .b3d-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .b3d-meta {
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: 12px;
+    color: #94A3B8;
+  }
+  .b3d-cta {
+    height: 44px;
+    padding: 0 20px;
+    border-radius: 999px;
+    background: #F05228;
+    color: #FFFFFF;
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 13.5px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    box-shadow: 0 8px 24px rgba(240, 82, 40, .4);
+  }
+
+  /* =========================================================
+     OPSI 4: Bold Typographic Poster UPI (1200x400)
+     ========================================================= */
+  .b-bold {
+    background: #E5461E;
+    color: #FFFFFF;
+    padding: 44px 64px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .b-bold::before {
+    content: "";
+    position: absolute;
+    right: -60px; top: -60px;
+    width: 460px; height: 520px;
+    background: #C93314;
+    transform: skewX(-14deg);
+  }
+  .b-bold::after {
+    content: "";
+    position: absolute;
+    right: 260px; bottom: -80px;
+    width: 180px; height: 280px;
+    background: rgba(255,255,255,.08);
+    transform: skewX(-14deg);
+  }
+  .b-bold > * { position: relative; z-index: 2; }
+  .bold-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: .1em;
+    color: rgba(255,255,255,.88);
+  }
+  .bold-mid {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 28px;
+  }
+  .b-bold h3 {
+    margin: 0;
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 92px;
+    font-weight: 700;
+    line-height: .94;
+    letter-spacing: -.045em;
+    color: #FFFFFF;
+  }
+  .bold-copy {
+    max-width: 440px;
+    font-size: 18px;
+    font-weight: 500;
+    line-height: 1.45;
+    color: rgba(255,255,255,.94);
+    border-left: 2px solid rgba(255,255,255,.45);
+    padding-left: 20px;
+  }
+  .bold-foot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-top: 14px;
+    border-top: 1px solid rgba(255,255,255,.28);
+  }
+  .bold-feats {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: rgba(255,255,255,.92);
+  }
+  .bold-cta {
+    height: 44px;
+    padding: 0 22px;
+    border-radius: 999px;
+    background: #0F172A;
+    color: #FFFFFF;
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: 12.5px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+  }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <div>
+    <h1>Preview 4 Arah Visual Banner GitHub README — UPI-Hub</h1>
+    <p>Ukuran <b>1200 × 400 px</b> (rasio 3:1). Tanpa foto stok generik — pilih arah yang paling pas untuk diekspor ke PNG &amp; dipasang di <code>README.md</code>.</p>
+  </div>
+  <div class="mode-group">
+    <button class="mode-btn active" type="button" onclick="setMode(false, this)">GitHub Light</button>
+    <button class="mode-btn" type="button" onclick="setMode(true, this)">GitHub Dark</button>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <!-- OPSI 1 -->
+  <section>
+    <div class="option-head">
+      <h2>Opsi 1 · Showcase UI Asli UPI-Hub</h2>
+      <span class="option-meta">showcase-ui-1200x400.png · 1200 × 400</span>
+    </div>
+    <p class="option-desc">
+      Menampilkan tangkapan layar aplikasi UPI-Hub yang asli di sisi kanan dalam bingkai desktop 3D ringan, dipadukan dengan tipografi bersih di kiri.
+    </p>
+    <div class="canvas-frame">
+      <div class="banner b-ui">
+        <div class="left">
+          <div class="ui-brand">
+            <span class="ui-brand-ico"><img src="../../../ui/assets/icons/brand.svg" alt=""></span>
+            <span>UPI-Hub</span>
+          </div>
+          <div>
+            <h3>UPI-Hub</h3>
+            <p class="sub">Asisten Akademik &amp; Analitik Studi Mahasiswa — Tugas SPOT, Absensi Terkunci, Jadwal SIAK, &amp; Proyeksi IPK.</p>
+          </div>
+          <span class="ui-badge">C++17 · Python 3 · Windows</span>
+        </div>
+        <div class="right">
+          <div class="shot-frame">
+            <img src="media/real-ui-shot.png" alt="Tampilan Asli Aplikasi UPI-Hub">
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- OPSI 2 -->
+  <section>
+    <div class="option-head">
+      <h2>Opsi 2 · Minimalis Tech (ala Vercel / Linear)</h2>
+      <span class="option-meta">linear-minimal-1200x400.png · 1200 × 400</span>
+    </div>
+    <p class="option-desc">
+      Tanpa gambar atau foto sama sekali: latar obsidian murni, grid hairline tipis, spotlight hangat vermilion, dan strip spesifikasi monospace.
+    </p>
+    <div class="canvas-frame">
+      <div class="banner b-lin">
+        <div class="lin-top">
+          <span class="lin-pill"><span class="lin-dot"></span>UPI-HUB DESKTOP SUITE</span>
+          <span class="lin-ver">C++17 · WIN32/GDI+ · PYTHON 3</span>
+        </div>
+        <div>
+          <h3>UPI-Hub</h3>
+          <p class="sub">Asisten Akademik Terpadu untuk Tugas, Absensi Resmi SPOT, Jadwal SIAK Anti-Bentrok, &amp; Optimasi Target IPK.</p>
+        </div>
+        <div class="lin-bar">
+          <div class="lin-cell"><span>Radar Akademik</span><b>01</b></div>
+          <div class="lin-cell"><span>SIAK Anti-Bentrok</span><b>02</b></div>
+          <div class="lin-cell"><span>Optimizer IPK</span><b>03</b></div>
+          <div class="lin-cell"><span>Knowledge Graph</span><b>04</b></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- OPSI 3 -->
+  <section>
+    <div class="option-head">
+      <h2>Opsi 3 · Bespoke 3D Sculptural Artwork</h2>
+      <span class="option-meta">artwork-3d-1200x400.png · 1200 × 400</span>
+    </div>
+    <p class="option-desc">
+      Artwork 3D khusus bernuansa kaca obsidian &amp; vermilion coral UPI-Hub tanpa teks bawaan, memberi tampilan flagship software modern.
+    </p>
+    <div class="canvas-frame">
+      <div class="banner b-3d">
+        <img src="media/artwork-3d.png" alt="Artwork 3D UPI-Hub">
+        <div class="scrim"></div>
+        <div class="inner">
+          <div class="b3d-brand">
+            <span class="b3d-mark">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0zM22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/></svg>
+            </span>
+            <span>UPI-HUB · WINDOWS DESKTOP</span>
+          </div>
+          <div>
+            <h3>UPI-Hub</h3>
+            <p class="sub">Asisten Akademik &amp; Analitik Studi Mahasiswa berbasis C++17 Core Engine dan Python 3.</p>
+          </div>
+          <div class="b3d-foot">
+            <span class="b3d-meta">SIAK &amp; SPOT Sync · Radar Kelulusan · Optimizer IPK</span>
+            <span class="b3d-cta">C++17 + Python 3</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- OPSI 4 -->
+  <section>
+    <div class="option-head">
+      <h2>Opsi 4 · Bold Typographic Poster UPI</h2>
+      <span class="option-meta">bold-poster-1200x400.png · 1200 × 400</span>
+    </div>
+    <p class="option-desc">
+      Poster grafis tegas bermodal warna khas UPI-Hub (#E5461E) dan tipografi raksasa yang sangat mudah dibaca bahkan dalam ukuran thumbnail.
+    </p>
+    <div class="canvas-frame">
+      <div class="banner b-bold">
+        <div class="bold-top">
+          <span>UPI-HUB // ASISTEN AKADEMIK TERPADU</span>
+          <span>WINDOWS DESKTOP</span>
+        </div>
+        <div class="bold-mid">
+          <h3>UPI-Hub</h3>
+          <div class="bold-copy">
+            Kelola tugas SPOT, kunci absensi resmi, jadwal kuliah SIAK anti-bentrok, dan target IPK dalam satu aplikasi cepat.
+          </div>
+        </div>
+        <div class="bold-foot">
+          <span class="bold-feats">Radar Akademik · Knowledge Graph · Cari Materi · Konverter PDF</span>
+          <span class="bold-cta">C++17 · Python 3</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+function setMode(isDark, btn) {
+  document.body.classList.toggle('dark', isDark);
+  document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+}
+</script>
+</body>
+</html>
