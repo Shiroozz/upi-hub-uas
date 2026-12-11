@@ -1,9 +1,8 @@
 """Scrape dashboard SPOT.
 
-Arsitektur sama seperti versi Tauri 1.2: Cloudflare memblokir request HTTP
-langsung (reqwest/requests dapat 403), sehingga fetch DILAKUKAN dari dalam
-webview SPOT yang sudah lolos challenge. Host C++ mengeksekusi fetch di
-webview lalu mengirim HTML mentah ke sini lewat POST /scrape/push.
+Cloudflare memblokir request HTTP langsung, sehingga fetch dilakukan dari dalam
+panel QWebEngineView SPOT yang sudah lolos challenge, lalu diproses oleh
+portal_sync.SpotSyncSession dan modul ini secara lokal di Python.
 """
 import time
 

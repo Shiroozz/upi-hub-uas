@@ -50,9 +50,18 @@ class PdfView(QWidget):
         btn_pick = QPushButton("Pilih Gambar...")
         btn_pick.setObjectName("BlueBtn")
         btn_pick.clicked.connect(self._pick_images)
+        btn_up = QPushButton("Naik")
+        btn_up.clicked.connect(lambda: self._move_image(-1))
+        btn_down = QPushButton("Turun")
+        btn_down.clicked.connect(lambda: self._move_image(1))
+        btn_rem = QPushButton("Hapus Pilihan")
+        btn_rem.clicked.connect(self._remove_selected_image)
         btn_clr = QPushButton("Bersihkan")
         btn_clr.clicked.connect(self._clear_images)
         bar1.addWidget(btn_pick)
+        bar1.addWidget(btn_up)
+        bar1.addWidget(btn_down)
+        bar1.addWidget(btn_rem)
         bar1.addWidget(btn_clr)
         bar1.addStretch()
         card1.main_layout.addLayout(bar1)
@@ -122,15 +131,34 @@ class PdfView(QWidget):
         tl.addWidget(card2)
         tabs.addTab(txt_tab, "Teks / Kode ke PDF")
 
+    def _refresh_image_list(self, select_row: int = -1) -> None:
+        self.lst_images.clear()
+        for p in self._image_paths:
+            self.lst_images.addItem(os.path.basename(p))
+        if 0 <= select_row < len(self._image_paths):
+            self.lst_images.setCurrentRow(select_row)
+
     def _pick_images(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
             self, "Pilih Gambar", "", "Gambar (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"
         )
         if files:
             self._image_paths.extend(files)
-            self.lst_images.clear()
-            for p in self._image_paths:
-                self.lst_images.addItem(os.path.basename(p))
+            self._refresh_image_list(len(self._image_paths) - 1)
+
+    def _move_image(self, delta: int) -> None:
+        row = self.lst_images.currentRow()
+        nxt = row + delta
+        if row < 0 or nxt < 0 or nxt >= len(self._image_paths):
+            return
+        self._image_paths[row], self._image_paths[nxt] = self._image_paths[nxt], self._image_paths[row]
+        self._refresh_image_list(nxt)
+
+    def _remove_selected_image(self) -> None:
+        row = self.lst_images.currentRow()
+        if 0 <= row < len(self._image_paths):
+            self._image_paths.pop(row)
+            self._refresh_image_list(min(row, len(self._image_paths) - 1))
 
     def _clear_images(self) -> None:
         self._image_paths.clear()
@@ -139,6 +167,10 @@ class PdfView(QWidget):
     def _convert_images(self) -> None:
         if not self._image_paths:
             QMessageBox.information(self, "UPI-Hub", "Pilih minimal 1 gambar terlebih dahulu.")
+            return
+        default_name = self.inp_img_out.text().strip() or "gambar-ke-pdf.pdf"
+        out, _ = QFileDialog.getSaveFileName(self, "Simpan PDF", default_name, "PDF (*.pdf)")
+        if not out:
             return
         try:
             items = []
@@ -151,10 +183,6 @@ class PdfView(QWidget):
                 orientation=self.cb_img_ori.currentText(),
                 margin=self.cb_img_margin.currentText(),
             )
-            default_name = self.inp_img_out.text().strip() or "gambar-ke-pdf.pdf"
-            out, _ = QFileDialog.getSaveFileName(self, "Simpan PDF", default_name, "PDF (*.pdf)")
-            if not out:
-                return
             with open(out, "wb") as f:
                 f.write(pdf_bytes)
             QMessageBox.information(self, "UPI-Hub", f"PDF berhasil disimpan ({pages} halaman):\n{out}")
@@ -166,6 +194,10 @@ class PdfView(QWidget):
         if not txt.strip():
             QMessageBox.information(self, "UPI-Hub", "Isi teks dokumen terlebih dahulu.")
             return
+        default_name = self.inp_txt_out.text().strip() or "dokumen-teks.pdf"
+        out, _ = QFileDialog.getSaveFileName(self, "Simpan PDF", default_name, "PDF (*.pdf)")
+        if not out:
+            return
         try:
             pdf_bytes, pages = pdf_tools.text_to_pdf(
                 text=txt,
@@ -175,10 +207,6 @@ class PdfView(QWidget):
                 font=self.cb_txt_font.currentText(),
                 font_size=self.sp_txt_size.value(),
             )
-            default_name = self.inp_txt_out.text().strip() or "dokumen-teks.pdf"
-            out, _ = QFileDialog.getSaveFileName(self, "Simpan PDF", default_name, "PDF (*.pdf)")
-            if not out:
-                return
             with open(out, "wb") as f:
                 f.write(pdf_bytes)
             QMessageBox.information(self, "UPI-Hub", f"PDF berhasil disimpan ({pages} halaman):\n{out}")
@@ -240,7 +268,7 @@ class SettingsView(QWidget):
         pref_card.main_layout.addWidget(self.cb_notify)
 
         self.lbl_data_path = QLabel("")
-        self.lbl_data_path.setStyleSheet(f"font-size:11.5px;color:{MUTED};")
+        self.lbl_data_path.setStyleSheet(f"font-size:12px;color:{MUTED};")
         self.lbl_data_path.setWordWrap(True)
         pref_card.main_layout.addWidget(self.lbl_data_path)
 

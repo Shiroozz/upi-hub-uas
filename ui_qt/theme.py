@@ -104,7 +104,7 @@ def apply_app_theme(app: QApplication) -> None:
             selection-background-color: {HERO_BLUE};
         }}
         QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QTimeEdit:focus {{
-            border: 1.5px solid {HERO_BLUE};
+            border: 2px solid {HERO_BLUE};
         }}
         QPushButton {{
             background-color: {SURFACE};

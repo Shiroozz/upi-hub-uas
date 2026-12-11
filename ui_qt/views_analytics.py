@@ -91,7 +91,7 @@ class RadarView(QWidget):
 
         self.pass_card = SectionCard("Estimasi Peluang Lulus")
         self.lbl_overall_pass = QLabel("Peluang Lulus Semua Matkul: 100%")
-        self.lbl_overall_pass.setStyleSheet(f"font-size:13.5px;font-weight:700;color:{TEXT};")
+        self.lbl_overall_pass.setStyleSheet(f"font-size:14px;font-weight:700;color:{TEXT};")
         self.pass_card.main_layout.addWidget(self.lbl_overall_pass)
         self.pass_list_lay = QVBoxLayout()
         self.pass_card.main_layout.addLayout(self.pass_list_lay)
@@ -118,7 +118,7 @@ class RadarView(QWidget):
 
         self.lbl_siak_note = QLabel("Pastikan tab SIAK sudah terbuka & login pada halaman jadwal kuliah.")
         self.lbl_siak_note.setWordWrap(True)
-        self.lbl_siak_note.setStyleSheet(f"font-size:11.5px;color:{MUTED};")
+        self.lbl_siak_note.setStyleSheet(f"font-size:12px;color:{MUTED};")
         self.sched_card.main_layout.addWidget(self.lbl_siak_note)
 
         form = QHBoxLayout()
@@ -165,7 +165,7 @@ class RadarView(QWidget):
 
     def set_siak_status(self, msg: str, ok: bool = True) -> None:
         self.lbl_siak_note.setText(msg)
-        self.lbl_siak_note.setStyleSheet(f"font-size:11.5px;color:{SUCCESS if ok else WARNING};font-weight:600;")
+        self.lbl_siak_note.setStyleSheet(f"font-size:12px;color:{SUCCESS if ok else WARNING};font-weight:600;")
 
     def _add_schedule(self) -> None:
         course = self.sch_course.text().strip()
@@ -210,7 +210,7 @@ class RadarView(QWidget):
         ov = dm.get("overall_pass_pct", 100)
         ov_col = SUCCESS if ov >= 85 else (WARNING if ov >= 70 else DANGER)
         self.lbl_overall_pass.setText(f"Peluang Lulus Semua Matkul: {ov}%")
-        self.lbl_overall_pass.setStyleSheet(f"font-size:13.5px;font-weight:700;color:{ov_col};")
+        self.lbl_overall_pass.setStyleSheet(f"font-size:14px;font-weight:700;color:{ov_col};")
 
         _clear_layout(self.pass_list_lay)
         for c in dm.get("courses") or []:
@@ -413,7 +413,7 @@ class GraphView(QWidget):
         for nb in neighbors[:8]:
             lbl = QLabel(f"• {nb.get('label', '-')}")
             lbl.setWordWrap(True)
-            lbl.setStyleSheet(f"font-size:11.5px;color:{MUTED};")
+            lbl.setStyleSheet(f"font-size:12px;color:{MUTED};")
             self.insp_extra.addWidget(lbl)
 
 
@@ -752,7 +752,7 @@ class ExplorerView(QWidget):
             rl.addLayout(top)
 
             sub = QLabel(f"{m.get('course', '-')} · {m.get('pertemuan', '-')}")
-            sub.setStyleSheet(f"font-size:11.5px;color:{TEXT_SOFT};")
+            sub.setStyleSheet(f"font-size:12px;color:{TEXT_SOFT};")
             rl.addWidget(sub)
 
             snip = QTextEdit()

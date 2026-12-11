@@ -9,13 +9,30 @@ import spot_parse
 import store
 
 DUMP_DIR = os.path.join(os.path.dirname(config.TOKEN_FILE), "dump")
+MAX_DUMP_FILES = 30
 
 
 def _dump_html(name: str, html: str) -> None:
     try:
         os.makedirs(DUMP_DIR, exist_ok=True)
-        with open(os.path.join(DUMP_DIR, name), "w", encoding="utf-8") as f:
+        out = os.path.join(DUMP_DIR, name)
+        with open(out, "w", encoding="utf-8") as f:
             f.write(html or "")
+        entries = []
+        for fn in os.listdir(DUMP_DIR):
+            p = os.path.join(DUMP_DIR, fn)
+            if os.path.isfile(p):
+                try:
+                    entries.append((os.path.getmtime(p), p))
+                except OSError:
+                    pass
+        if len(entries) > MAX_DUMP_FILES:
+            entries.sort()
+            for _, old_p in entries[:-MAX_DUMP_FILES]:
+                try:
+                    os.remove(old_p)
+                except OSError:
+                    pass
     except OSError:
         pass
 

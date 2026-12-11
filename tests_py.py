@@ -491,6 +491,24 @@ def test_spot_sync_preserves_materi_on_empty_sync():
             store.DATA_DIR = old_store_dir
 
 
+def test_portal_sync_dump_rotation():
+    import tempfile
+    import portal_sync
+    old_dump = portal_sync.DUMP_DIR
+    old_max = portal_sync.MAX_DUMP_FILES
+    with tempfile.TemporaryDirectory() as tmp:
+        portal_sync.DUMP_DIR = tmp
+        portal_sync.MAX_DUMP_FILES = 5
+        try:
+            for i in range(9):
+                portal_sync._dump_html(f"f{i}.html", f"<p>{i}</p>")
+            files = os.listdir(tmp)
+            assert len(files) <= 5, files
+        finally:
+            portal_sync.DUMP_DIR = old_dump
+            portal_sync.MAX_DUMP_FILES = old_max
+
+
 def test_qt_ui_regressions_and_pdf_table_width():
     import subprocess
     code = r"""

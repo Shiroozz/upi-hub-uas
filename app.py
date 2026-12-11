@@ -459,6 +459,9 @@ class MainWindow(QMainWindow):
         if self._engine_thread is not None and self._engine_thread.isRunning():
             self._engine_thread.quit()
             self._engine_thread.wait(2500)
+        self.siak_panel.shutdown()
+        self.spot_panel.shutdown()
+        PortalPanel.shutdown_profile()
 
     def closeEvent(self, event) -> None:
         if not self._quitting and self.tray is not None:

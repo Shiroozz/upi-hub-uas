@@ -30,7 +30,7 @@ class StatCard(QFrame):
         lay.setSpacing(2)
 
         self.lbl_title = QLabel(title.upper())
-        self.lbl_title.setStyleSheet(f"font-size:10.5px;font-weight:700;color:{MUTED};border:none;")
+        self.lbl_title.setStyleSheet(f"font-size:11px;font-weight:700;color:{MUTED};border:none;")
         self.lbl_val = QLabel(value)
         self.lbl_val.setStyleSheet(f"font-size:21px;font-weight:700;color:{TEXT};border:none;")
         self.lbl_sub = QLabel(subtitle)
@@ -65,7 +65,7 @@ class SectionCard(QFrame):
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
         self.title_lbl = QLabel(title)
-        self.title_lbl.setStyleSheet(f"font-size:14.5px;font-weight:700;color:{TEXT};border:none;")
+        self.title_lbl.setStyleSheet(f"font-size:15px;font-weight:700;color:{TEXT};border:none;")
         hdr.addWidget(self.title_lbl)
         hdr.addStretch()
         self.header_layout = hdr
@@ -73,7 +73,7 @@ class SectionCard(QFrame):
 
         if subtitle:
             self.sub_lbl = QLabel(subtitle)
-            self.sub_lbl.setStyleSheet(f"font-size:11.5px;color:{MUTED};border:none;")
+            self.sub_lbl.setStyleSheet(f"font-size:12px;color:{MUTED};border:none;")
             self.sub_lbl.setWordWrap(True)
             self.main_layout.addWidget(self.sub_lbl)
         else:

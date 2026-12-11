@@ -59,6 +59,27 @@ class PortalPanel(QWidget):
         self.view.load(QUrl(initial_url))
         lay.addWidget(self.view)
 
+    @classmethod
+    def shutdown_profile(cls) -> None:
+        if cls._shared_profile is not None:
+            cls._shared_profile.deleteLater()
+            cls._shared_profile = None
+
+    def shutdown(self) -> None:
+        try:
+            if self._shared_profile is not None:
+                self._shared_profile.downloadRequested.disconnect(self._on_download_requested)
+        except Exception:
+            pass
+        if getattr(self, "view", None) is not None:
+            self.view.stop()
+            self.view.setParent(None)
+            self.view.deleteLater()
+            self.view = None
+        if getattr(self, "page_obj", None) is not None:
+            self.page_obj.deleteLater()
+            self.page_obj = None
+
     def navigate(self, url: str) -> None:
         self.view.load(QUrl(url))
 

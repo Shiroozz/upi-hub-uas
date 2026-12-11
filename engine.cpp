@@ -11,7 +11,7 @@
  *  7. Pointer (struct pointer, swap pointer, passing baris array 2D tanpa mutasi)
  *
  * Dapat dikompilasi sebagai:
- *  - engine_cli.exe : Mode CLI interaktif & JSON pipe untuk server.py
+ *  - engine.exe : Mode CLI interaktif & JSON pipe untuk engine_bridge.py / app.py
  *  - engine.dll     : Shared library (opsional via ctypes)
  */
 
@@ -443,7 +443,7 @@ bool fuzzyMatchRekursif(const char* pat, const char* txt) {
 }
 
 // ------------------------------------------------------------------
-// Parser Input Sederhana (format line-based / key=value dari server.py)
+// Parser Input Sederhana (format TSV dari engine_bridge.py)
 // ------------------------------------------------------------------
 static std::vector<std::string> splitTab(const std::string& line) {
     std::vector<std::string> out;
@@ -534,7 +534,7 @@ static bool loadInputFile(const std::string& path, EngineState* st) {
 }
 
 // ------------------------------------------------------------------
-// Mode Analisis Penuh -> Output JSON untuk server.py & UI
+// Mode Analisis Penuh -> Output JSON untuk engine_bridge.py & UI PySide6
 // ------------------------------------------------------------------
 static void runFullJson(EngineState* st, const std::string& query) {
     // 1. Matriks 2D skenario[MAX_MATKUL][7] & absen[MAX_MATKUL][16]

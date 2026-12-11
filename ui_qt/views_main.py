@@ -142,7 +142,7 @@ class TugasView(QWidget):
                 + ("text-decoration:line-through;" if done else "")
             )
             sub = QLabel(f"{t.get('course', '-')} · {t.get('pertemuan') or 'Topik'} · Tenggat: {t.get('tenggat') or '-'}")
-            sub.setStyleSheet(f"font-size:11.5px;color:{TEXT_SOFT};")
+            sub.setStyleSheet(f"font-size:12px;color:{TEXT_SOFT};")
             info.addWidget(title)
             info.addWidget(sub)
             row.addLayout(info, 1)
@@ -252,12 +252,12 @@ class MateriView(QWidget):
             t.setStyleSheet(f"font-weight:700;color:{TEXT};")
             t.setWordWrap(True)
             s = QLabel(f"{m.get('course', '-')} · {m.get('pertemuan') or '-'}")
-            s.setStyleSheet(f"font-size:11.5px;color:{TEXT_SOFT};")
+            s.setStyleSheet(f"font-size:12px;color:{TEXT_SOFT};")
             info.addWidget(t)
             info.addWidget(s)
             if m.get("deskripsi") and m.get("deskripsi", "").strip().lower() != m.get("judul", "").strip().lower():
                 d = QLabel(m["deskripsi"][:180] + ("..." if len(m["deskripsi"]) > 180 else ""))
-                d.setStyleSheet(f"font-size:11.5px;color:{MUTED};")
+                d.setStyleSheet(f"font-size:12px;color:{MUTED};")
                 d.setWordWrap(True)
                 info.addWidget(d)
             row.addLayout(info, 1)
@@ -402,7 +402,7 @@ class AbsensiView(QWidget):
                 f"Terlaksana: {summ['held']}/{summ['planned']} · Hadir {summ['hadir']} · "
                 f"Sakit {summ['sakit']} · Izin {summ['izin']} · Alpa {summ['alpa']} · Min {summ['min_pct']}%"
             )
-            info.setStyleSheet(f"font-size:11.5px;color:{TEXT_SOFT};")
+            info.setStyleSheet(f"font-size:12px;color:{TEXT_SOFT};")
             cl.addWidget(info)
 
             grid_row = QHBoxLayout()
