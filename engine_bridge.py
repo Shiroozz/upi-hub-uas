@@ -66,8 +66,13 @@ def _write_tsv(st: dict, path: str) -> None:
         if d_idx < 0:
             continue
         try:
-            sh = int(_clean(s.get("start")).split(":")[0])
-            eh = int(_clean(s.get("end")).split(":")[0])
+            sp = _clean(s.get("start")).split(":")
+            ep = _clean(s.get("end")).split(":")
+            sh = int(sp[0])
+            eh = int(ep[0])
+            em = int(ep[1]) if len(ep) > 1 else 0
+            if em > 0:
+                eh += 1
         except (ValueError, IndexError):
             continue
         lines.append(f"CLASS\t{d_idx}\t{sh}\t{eh}\t{_clean(s.get('course'))}")

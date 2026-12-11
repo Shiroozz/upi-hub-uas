@@ -347,6 +347,44 @@ def test_siak_two_column_schedule():
     assert sch[0]["course"] == "Algoritma dan Struktur Data" and sch[0]["room"] == "C-301"
 
 
+def test_siak_jadwal_kuliah_exact_columns():
+    import siak_parse
+    html = """
+    <table>
+      <thead>
+        <tr><th>MATA KULIAH</th><th>DOSEN</th><th>HARI</th><th>JAM</th><th>RUANGAN</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>PENDIDIKAN PANCASILA</td><td>Agil Nanggala, S.Pd., M.Pd.</td><td>Senin</td><td>10:20 -
+12:00</td><td>Ruang Kelas/Perkuliahan 20.4B.02.006 Gedung Perkuliahan B Cibiru Lt. 2</td></tr>
+        <tr><td>PENDIDIKAN AGAMA ISLAM</td><td>Dr. Arif Hidayat, S.Pd.I., M.Pd.I</td><td>Kamis</td><td>13:00 -
+14:40</td><td>Ruang Kelas/Perkuliahan 20.4B.02.007 Gedung Perkuliahan B Cibiru Lt. 2</td></tr>
+        <tr><td>PENDIDIKAN BAHASA INDONESIA</td><td>Dr. Kurniawati, S.Pd., M.Pd.</td><td>Senin</td><td>13:00 -
+14:40</td><td>Ruang Kelas/Perkuliahan 20.4B.03.001 Gedung Perkuliahan B Cibiru Lt. 3</td></tr>
+        <tr><td>KETERAMPILAN BERBAHASA INGGRIS</td><td>Winti Ananthia, M.Ed.</td><td>Kamis</td><td>15:30 -
+18:00</td><td>Ruang Kelas/Perkuliahan 20.4B.04.000 Gedung Perkuliahan B Cibiru Lt. 4</td></tr>
+        <tr><td>FISIKA</td><td>Hana Yunansah, S.Si., M.Pd.</td><td>Senin</td><td>19:00 -
+21:30</td><td>Ruang Kelas/Perkuliahan (Ruang Kelas Besar) 20.4B.04.002 Gedung Perkuliahan B Cibiru Lt. 4</td></tr>
+        <tr><td>MATEMATIKA DISKRIT</td><td>Devi Aprianti Rimadhani Agustini, S.Si., M.Si.</td><td>Senin</td><td>07:00 -
+10:20</td><td>Ruang Kelas/Perkuliahan 20.4B.05.006 Gedung Perkuliahan B Cibiru Lt. 5</td></tr>
+        <tr><td>PEMROGRAMAN DASAR</td><td>Muhammad Taufik Dwi Putra, S.Tr.Kom., M.T.I.</td><td>Kamis</td><td>09:30 -
+13:00</td><td>Lab.Kom PGSD-PGPAUD 20.4E.02.001 Gedung Perkuliahan Baru Cibiru Lt. 2</td></tr>
+      </tbody>
+    </table>
+    """
+    parsed = siak_parse.parse_siak_schedule(html)
+    sch = parsed["schedule"]
+    assert len(sch) == 7, len(sch)
+    assert sch[0]["course"] == "PENDIDIKAN PANCASILA"
+    assert sch[0]["dosen"] == "Agil Nanggala, S.Pd., M.Pd."
+    assert sch[0]["day"] == "Senin" and sch[0]["start"] == "10:20" and sch[0]["end"] == "12:00"
+    assert "Ruang Kelas/Perkuliahan 20.4B.02.006" in sch[0]["room"]
+    assert sch[6]["course"] == "PEMROGRAMAN DASAR"
+    assert "Lab.Kom PGSD-PGPAUD" in sch[6]["room"]
+    for item in sch:
+        assert "S.Pd" not in item["room"] and "Dr." not in item["room"] and "M.T.I" not in item["room"], item
+
+
 def test_spot_attendance_lock():
     import scraper
     st = store.default_store("locktest")

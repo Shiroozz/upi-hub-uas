@@ -72,6 +72,7 @@ function renderClassScheduleCard() {
             <span class="sched-time">${esc(item.start)}–${esc(item.end)}</span>
             <div style="flex:1;min-width:0">
               <div style="font-weight:600;color:var(--text)">${esc(item.course)}</div>
+              ${item.dosen ? `<div style="font-size:11px;color:var(--text-soft)">${esc(item.dosen)}</div>` : ''}
               <div style="font-size:11px;color:var(--muted)">Ruang: ${esc(item.room || '-')}${item.source === 'siak' ? ' · <span style="color:var(--hero-blue);font-weight:700">SIAK</span>' : ''}</div>
             </div>
             <button type="button" class="sched-del" data-del-sch="${esc(item.id)}" title="Hapus jadwal">×</button>

@@ -1076,11 +1076,21 @@ class Handler(BaseHTTPRequestHandler):
             save_store(st)
 
             cnt = len(combined_sched)
-            msg = (
-                f"Berhasil menarik {cnt} jadwal kuliah dari SIAK."
-                if cnt > 0
-                else "Belum ditemukan tabel jadwal di halaman SIAK saat ini. Buka menu Jadwal Kuliah di tab SIAK lalu klik Tarik dari SIAK lagi."
+            joined_html = "\n".join(pages_html)
+            is_sso = bool(
+                data.get("not_logged_in")
+                or (cnt == 0 and (
+                    "sso.upi.edu/cas/login" in joined_html
+                    or "periksa.upi.edu" in joined_html
+                    or "keycloak" in joined_html.lower()
+                ))
             )
+            if cnt > 0:
+                msg = f"Berhasil menarik {cnt} jadwal kuliah dari SIAK."
+            elif is_sso:
+                msg = "Belum login ke SIAK. Buka tab SIAK, login terlebih dahulu, lalu klik Tarik dari SIAK lagi."
+            else:
+                msg = "Belum ditemukan tabel jadwal di halaman SIAK saat ini. Buka menu Jadwal Kuliah di tab SIAK lalu klik Tarik dari SIAK lagi."
             STATE["last_siak_status"] = {"count": cnt, "url": url_siak, "msg": msg}
             log(f"SIAK sync: {cnt} jadwal ({url_siak})")
             self._json({"ok": True, "count": cnt, "msg": msg, "schedule": st["schedule"]})
