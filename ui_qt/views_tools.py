@@ -1,0 +1,319 @@
+"""View utilitas: Konverter PDF lokal dan Pengaturan Akun DPAPI."""
+import os
+import subprocess
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSpinBox,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+import config
+import credentials
+import pdf_tools
+import store
+from ui_qt.theme import MUTED, SUCCESS, TEXT_SOFT
+from ui_qt.widgets import SectionCard
+
+
+class PdfView(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._image_paths = []
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+
+        tabs = QTabWidget()
+        lay.addWidget(tabs)
+
+        # Tab 1: Gambar ke PDF
+        img_tab = QWidget()
+        il = QVBoxLayout(img_tab)
+        il.setContentsMargins(12, 12, 12, 12)
+        il.setSpacing(10)
+
+        card1 = SectionCard("Gabungkan Gambar ke PDF", "Mendukung PNG, JPEG, WEBP, BMP, dan GIF.")
+        bar1 = QHBoxLayout()
+        btn_pick = QPushButton("Pilih Gambar...")
+        btn_pick.setObjectName("BlueBtn")
+        btn_pick.clicked.connect(self._pick_images)
+        btn_clr = QPushButton("Bersihkan")
+        btn_clr.clicked.connect(self._clear_images)
+        bar1.addWidget(btn_pick)
+        bar1.addWidget(btn_clr)
+        bar1.addStretch()
+        card1.main_layout.addLayout(bar1)
+
+        self.lst_images = QListWidget()
+        self.lst_images.setMinimumHeight(170)
+        card1.main_layout.addWidget(self.lst_images)
+
+        opt1 = QHBoxLayout()
+        self.cb_img_size = QComboBox()
+        self.cb_img_size.addItems(["a4", "letter", "fit"])
+        self.cb_img_ori = QComboBox()
+        self.cb_img_ori.addItems(["auto", "portrait", "landscape"])
+        self.cb_img_margin = QComboBox()
+        self.cb_img_margin.addItems(["small", "none", "medium"])
+        self.inp_img_out = QLineEdit("gambar-ke-pdf.pdf")
+        btn_make_img = QPushButton("Simpan PDF...")
+        btn_make_img.setObjectName("PrimaryBtn")
+        btn_make_img.clicked.connect(self._convert_images)
+        opt1.addWidget(QLabel("Ukuran:"))
+        opt1.addWidget(self.cb_img_size)
+        opt1.addWidget(QLabel("Orientasi:"))
+        opt1.addWidget(self.cb_img_ori)
+        opt1.addWidget(QLabel("Margin:"))
+        opt1.addWidget(self.cb_img_margin)
+        opt1.addWidget(self.inp_img_out, 1)
+        opt1.addWidget(btn_make_img)
+        card1.main_layout.addLayout(opt1)
+        il.addWidget(card1)
+        il.addStretch()
+        tabs.addTab(img_tab, "Gambar ke PDF")
+
+        # Tab 2: Teks / Kode ke PDF
+        txt_tab = QWidget()
+        tl = QVBoxLayout(txt_tab)
+        tl.setContentsMargins(12, 12, 12, 12)
+        tl.setSpacing(10)
+
+        card2 = SectionCard("Teks / Kode ke PDF")
+        row_meta = QHBoxLayout()
+        self.inp_txt_title = QLineEdit()
+        self.inp_txt_title.setPlaceholderText("Judul dokumen (opsional)...")
+        self.cb_txt_font = QComboBox()
+        self.cb_txt_font.addItems(["helvetica", "courier", "times"])
+        self.sp_txt_size = QSpinBox()
+        self.sp_txt_size.setRange(8, 24)
+        self.sp_txt_size.setValue(11)
+        self.sp_txt_size.setSuffix(" pt")
+        row_meta.addWidget(self.inp_txt_title, 1)
+        row_meta.addWidget(self.cb_txt_font)
+        row_meta.addWidget(self.sp_txt_size)
+        card2.main_layout.addLayout(row_meta)
+
+        self.txt_body = QPlainTextEdit()
+        self.txt_body.setPlaceholderText("Tempel catatan kuliah atau potongan kode di sini...")
+        self.txt_body.setMinimumHeight(230)
+        card2.main_layout.addWidget(self.txt_body)
+
+        row_save = QHBoxLayout()
+        self.inp_txt_out = QLineEdit("dokumen-teks.pdf")
+        btn_make_txt = QPushButton("Simpan PDF...")
+        btn_make_txt.setObjectName("PrimaryBtn")
+        btn_make_txt.clicked.connect(self._convert_text)
+        row_save.addWidget(self.inp_txt_out, 1)
+        row_save.addWidget(btn_make_txt)
+        card2.main_layout.addLayout(row_save)
+        tl.addWidget(card2)
+        tabs.addTab(txt_tab, "Teks / Kode ke PDF")
+
+    def _pick_images(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Pilih Gambar", "", "Gambar (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"
+        )
+        if files:
+            self._image_paths.extend(files)
+            self.lst_images.clear()
+            for p in self._image_paths:
+                self.lst_images.addItem(os.path.basename(p))
+
+    def _clear_images(self) -> None:
+        self._image_paths.clear()
+        self.lst_images.clear()
+
+    def _convert_images(self) -> None:
+        if not self._image_paths:
+            QMessageBox.information(self, "UPI-Hub", "Pilih minimal 1 gambar terlebih dahulu.")
+            return
+        try:
+            items = []
+            for p in self._image_paths[:50]:
+                with open(p, "rb") as f:
+                    items.append({"name": os.path.basename(p), "bytes": f.read()})
+            pdf_bytes, pages = pdf_tools.images_to_pdf(
+                items,
+                page_size=self.cb_img_size.currentText(),
+                orientation=self.cb_img_ori.currentText(),
+                margin=self.cb_img_margin.currentText(),
+            )
+            default_name = self.inp_img_out.text().strip() or "gambar-ke-pdf.pdf"
+            out, _ = QFileDialog.getSaveFileName(self, "Simpan PDF", default_name, "PDF (*.pdf)")
+            if not out:
+                return
+            with open(out, "wb") as f:
+                f.write(pdf_bytes)
+            QMessageBox.information(self, "UPI-Hub", f"PDF berhasil disimpan ({pages} halaman):\n{out}")
+        except Exception as e:
+            QMessageBox.warning(self, "UPI-Hub", f"Gagal membuat PDF: {e}")
+
+    def _convert_text(self) -> None:
+        txt = self.txt_body.toPlainText()
+        if not txt.strip():
+            QMessageBox.information(self, "UPI-Hub", "Isi teks dokumen terlebih dahulu.")
+            return
+        try:
+            pdf_bytes, pages = pdf_tools.text_to_pdf(
+                text=txt,
+                title=self.inp_txt_title.text().strip(),
+                page_size="a4",
+                margin="medium",
+                font=self.cb_txt_font.currentText(),
+                font_size=self.sp_txt_size.value(),
+            )
+            default_name = self.inp_txt_out.text().strip() or "dokumen-teks.pdf"
+            out, _ = QFileDialog.getSaveFileName(self, "Simpan PDF", default_name, "PDF (*.pdf)")
+            if not out:
+                return
+            with open(out, "wb") as f:
+                f.write(pdf_bytes)
+            QMessageBox.information(self, "UPI-Hub", f"PDF berhasil disimpan ({pages} halaman):\n{out}")
+        except Exception as e:
+            QMessageBox.warning(self, "UPI-Hub", f"Gagal membuat PDF: {e}")
+
+
+class SettingsView(QWidget):
+    credentialsUpdated = Signal()
+    backToDash = Signal()
+
+    def __init__(self, get_store, save_store, parent=None):
+        super().__init__(parent)
+        self.get_store = get_store
+        self.save_store = save_store
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 16, 16, 16)
+        lay.setSpacing(12)
+
+        card = SectionCard(
+            "Pengaturan Akun SSO UPI (DPAPI Terenkripsi)",
+            "NIM dan kata sandi dienkripsi dengan Windows DPAPI (CryptProtectData) dan hanya tersimpan lokal di perangkat ini.",
+        )
+        btn_back = QPushButton("Kembali ke Dashboard")
+        btn_back.clicked.connect(self.backToDash.emit)
+        card.header_layout.addWidget(btn_back)
+
+        self.lbl_status = QLabel("")
+        self.lbl_status.setStyleSheet(f"font-size:12px;color:{TEXT_SOFT};font-weight:600;")
+        card.main_layout.addWidget(self.lbl_status)
+
+        self.inp_nim = QLineEdit()
+        self.inp_nim.setPlaceholderText("NIM mahasiswa (misal 2607775)")
+        self.inp_pass = QLineEdit()
+        self.inp_pass.setPlaceholderText("Kata sandi SSO UPI (kosongkan jika hanya mengganti NIM)")
+        self.inp_pass.setEchoMode(QLineEdit.Password)
+
+        card.main_layout.addWidget(QLabel("NIM:"))
+        card.main_layout.addWidget(self.inp_nim)
+        card.main_layout.addWidget(QLabel("Kata Sandi SSO:"))
+        card.main_layout.addWidget(self.inp_pass)
+
+        row_btn = QHBoxLayout()
+        btn_save = QPushButton("Simpan Kredensial")
+        btn_save.setObjectName("PrimaryBtn")
+        btn_save.clicked.connect(self._save_creds)
+        btn_del = QPushButton("Hapus Kredensial")
+        btn_del.clicked.connect(self._clear_creds)
+        row_btn.addWidget(btn_save)
+        row_btn.addWidget(btn_del)
+        row_btn.addStretch()
+        card.main_layout.addLayout(row_btn)
+        lay.addWidget(card)
+
+        pref_card = SectionCard("Preferensi & Utilitas Lokal")
+        self.cb_notify = QCheckBox("Aktifkan notifikasi pengingat tugas & tenggat ≤ 24 jam")
+        self.cb_notify.stateChanged.connect(self._toggle_notify)
+        pref_card.main_layout.addWidget(self.cb_notify)
+
+        self.lbl_data_path = QLabel("")
+        self.lbl_data_path.setStyleSheet(f"font-size:11.5px;color:{MUTED};")
+        self.lbl_data_path.setWordWrap(True)
+        pref_card.main_layout.addWidget(self.lbl_data_path)
+
+        u_row = QHBoxLayout()
+        btn_folder = QPushButton("Buka Folder Data")
+        btn_folder.clicked.connect(self._open_data_dir)
+        btn_cli = QPushButton("Buka Engine CLI (C++)")
+        btn_cli.setObjectName("BlueBtn")
+        btn_cli.clicked.connect(self._open_engine_cli)
+        u_row.addWidget(btn_folder)
+        u_row.addWidget(btn_cli)
+        u_row.addStretch()
+        pref_card.main_layout.addLayout(u_row)
+        lay.addWidget(pref_card)
+        lay.addStretch()
+
+        self.refresh()
+
+    def refresh(self) -> None:
+        creds = credentials.load_credentials()
+        if creds and creds.get("nim"):
+            self.lbl_status.setText(f"Tersimpan aman untuk NIM: {creds['nim']}")
+            self.lbl_status.setStyleSheet(f"font-size:12px;color:{SUCCESS};font-weight:700;")
+            self.inp_nim.setText(creds["nim"])
+        else:
+            self.lbl_status.setText("Belum ada kredensial tersimpan.")
+            self.lbl_status.setStyleSheet(f"font-size:12px;color:{MUTED};font-weight:600;")
+
+        st = self.get_store()
+        self.cb_notify.blockSignals(True)
+        self.cb_notify.setChecked(bool(st.get("notify_enabled", True)))
+        self.cb_notify.blockSignals(False)
+        self.lbl_data_path.setText(f"Lokasi penyimpanan lokal: {store.store_path(st.get('user') or 'default')}")
+
+    def _open_data_dir(self) -> None:
+        os.makedirs(config.DATA_DIR, exist_ok=True)
+        os.startfile(config.DATA_DIR)
+
+    def _save_creds(self) -> None:
+        nim = self.inp_nim.text().strip()
+        pw = self.inp_pass.text()
+        if not nim:
+            QMessageBox.information(self, "UPI-Hub", "NIM wajib diisi.")
+            return
+        if not pw:
+            existing = credentials.load_credentials()
+            if existing and existing.get("password"):
+                pw = existing["password"]
+            else:
+                QMessageBox.information(self, "UPI-Hub", "Kata sandi SSO wajib diisi untuk penyimpanan pertama.")
+                return
+        credentials.save_credentials(nim, pw)
+        self.inp_pass.clear()
+        self.refresh()
+        self.credentialsUpdated.emit()
+        QMessageBox.information(self, "UPI-Hub", "Kredensial berhasil dienkripsi dan disimpan.")
+
+    def _clear_creds(self) -> None:
+        credentials.clear_credentials()
+        self.inp_nim.clear()
+        self.inp_pass.clear()
+        self.refresh()
+        self.credentialsUpdated.emit()
+
+    def _toggle_notify(self) -> None:
+        st = self.get_store()
+        st["notify_enabled"] = self.cb_notify.isChecked()
+        self.save_store(st)
+
+    def _open_engine_cli(self) -> None:
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        exe = os.path.join(base, "engine.exe")
+        if os.path.isfile(exe):
+            subprocess.Popen(["cmd", "/c", "start", "", exe], cwd=base)
+        else:
+            QMessageBox.warning(self, "UPI-Hub", "engine.exe belum ditemukan. Jalankan build.bat terlebih dahulu.")

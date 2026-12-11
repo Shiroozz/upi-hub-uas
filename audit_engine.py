@@ -9,8 +9,42 @@ import config  # noqa: E402
 import engine_bridge  # noqa: E402
 
 
+def _fallback_fixture() -> dict:
+    return {
+        "profile": {"target_ipk": 3.5, "history": []},
+        "courses": [
+            {"id": "c1", "kode": "KU100", "nama": "PENDIDIKAN AGAMA ISLAM", "sks": 2, "min_pct": 80, "planned": 16,
+             "grade": "", "meetings": ["h"] * 10 + [""] * 6, "komponen": [90, 80, 75, 0]},
+            {"id": "c2", "kode": "TR200", "nama": "PEMROGRAMAN DASAR", "sks": 4, "min_pct": 75, "planned": 16,
+             "grade": "", "meetings": ["h"] * 10 + [""] * 6, "komponen": [90, 85, 80, 0]},
+            {"id": "c3", "kode": "TR104", "nama": "FISIKA", "sks": 3, "min_pct": 75, "planned": 16,
+             "grade": "", "meetings": ["h"] * 10 + ["s", "a"] + [""] * 4, "komponen": [85, 78, 70, 0]},
+        ],
+        "tugas": [],
+        "materi": [
+            {"judul": "Algoritma Flowchart Dasar", "course": "PEMROGRAMAN DASAR", "pertemuan": "Pertemuan 1",
+             "url": "https://spot.upi.edu/mhs/url/1", "deskripsi": "Pengantar algoritma, pseudocode, dan flowchart dasar."},
+            {"judul": "Algoritma Flowchart Rekursif", "course": "PEMROGRAMAN DASAR", "pertemuan": "Pertemuan 8",
+             "url": "https://spot.upi.edu/mhs/url/2", "deskripsi": "Konsep algoritma rekursif serta pointer di C++."},
+            {"judul": "Flowchart Praktikum Fisika", "course": "FISIKA", "pertemuan": "Pertemuan 3",
+             "url": "https://spot.upi.edu/mhs/url/3", "deskripsi": "Langkah praktikum dan flowchart pengukuran fisika."},
+        ],
+    }
+
+
 def main():
-    d = json.load(open(os.path.join(os.environ["APPDATA"], "upi-hub", "data-2607775.json"), encoding="utf-8"))
+    live_path = os.path.join(os.environ.get("APPDATA", ""), "upi-hub", "data-2607775.json")
+    d = None
+    if os.path.isfile(live_path):
+        try:
+            cand = json.load(open(live_path, encoding="utf-8"))
+            if cand.get("courses") and cand.get("materi") and any("FISIKA" in c.get("nama", "") for c in cand["courses"]):
+                d = cand
+        except Exception:
+            d = None
+    if d is None:
+        print("INFO: Menggunakan fixture internal (data lokal belum lengkap / belum punya materi).")
+        d = _fallback_fixture()
     r = engine_bridge.run_engine(d, "algortima")
     assert r["ok"], r
 

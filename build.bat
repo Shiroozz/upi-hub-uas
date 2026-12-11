@@ -23,11 +23,3 @@ if exist "%VSROOT%\VC\Tools\MSVC\14.44.35207" (
 cl /nologo /utf-8 /EHsc /std:c++17 /O2 /W3 engine.cpp /Fe:engine.exe
 if errorlevel 1 exit /b 1
 echo OK: engine.exe
-
-cl /nologo /utf-8 /EHsc /std:c++17 /W3 host.cpp ^
-   /I third_party\webview2\include ^
-   /link third_party\webview2\x64\WebView2LoaderStatic.lib ^
-   user32.lib gdi32.lib gdiplus.lib ole32.lib oleaut32.lib winhttp.lib shlwapi.lib advapi32.lib ^
-   /SUBSYSTEM:WINDOWS /OUT:host.exe
-if errorlevel 1 exit /b 1
-echo OK: host.exe

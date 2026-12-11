@@ -115,6 +115,8 @@ def parse_siak_schedule(html: str) -> dict:
 
     # 1. Tabel per <table> dengan pemetaan kolom header (MATA KULIAH | DOSEN | HARI | JAM | RUANGAN)
     for table in soup.find_all("table"):
+        if table.find("table"):
+            continue
         rows = table.find_all("tr")
         if not rows:
             continue

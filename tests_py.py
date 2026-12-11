@@ -200,32 +200,29 @@ def test_dashboard_payload():
 def test_full_scrape_pipeline():
     import tempfile
     import config
-    import server
+    import portal_sync
     old_dir = config.DATA_DIR
     old_store_dir = store.DATA_DIR
     with tempfile.TemporaryDirectory() as tmp:
         config.DATA_DIR = tmp
         store.DATA_DIR = tmp
-        server.STATE["scrape_session"] = None
-        server.STATE["scraping"] = False
-        server.STATE["user"] = "default"
-        server.STATE["last_error"] = None
         try:
-            r1 = server.scrape_begin(False)
+            sess = portal_sync.SpotSyncSession("default")
+            r1 = sess.begin(False)
             assert r1["ok"] is True
             mhs_html = (
                 '<p class="profile-text">BUDI SANTOSO 2607775</p>'
                 '<table><tr><td>TR200</td><td><a href="/mhs/dashboard/12345">Algoritma</a></td>'
                 '<td>3</td><td>Dosen A</td><td>2026/2027</td></tr></table>'
             )
-            r2 = server.scrape_handle_mhs(mhs_html)
+            r2 = sess.handle_mhs(mhs_html)
             assert r2["ok"] is True and len(r2["next"]) == 1
             crs_html = '<a href="/mhs/topik/12345/999">Detail</a>'
-            r3 = server.scrape_handle_course("12345", "Algoritma", crs_html)
+            r3 = sess.handle_course("12345", "Algoritma", crs_html)
             assert r3["ok"] is True and len(r3["next"]) == 2
             tgs_html = '<article class="tgs-item" data-tugas="77"><h4 class="tgs-nama">Tugas 1</h4></article>'
             mat_html = '<div class="bjr-badan"><h4 class="bjr-nama">Slide 1</h4><a href="/mhs/url/88">Unduh</a></div>'
-            r4 = server.scrape_handle_topic("12345", "999", tgs_html, mat_html)
+            r4 = sess.handle_topic("12345", "999", tgs_html, mat_html)
             assert r4["ok"] is True
             mon_html = (
                 '<div><h4>REKAP KEHADIRAN ANDA SEMESTER INI</h4>'
@@ -234,9 +231,9 @@ def test_full_scrape_pipeline():
                 '<span class="hadir">3</span><span class="tidak-hadir">4</span>'
                 '<span class="hadir">5</span><span class="belum">6</span></div></div>'
             )
-            r4m = server.scrape_handle_monitoring("12345", mon_html)
+            r4m = sess.handle_monitoring("12345", mon_html)
             assert r4m["ok"] is True
-            r5 = server.scrape_finish()
+            r5 = sess.finish()
             assert r5["ok"] is True and r5["done"] is True
             st = r5["state"]
             assert st["user"] == "2607775"
@@ -251,8 +248,43 @@ def test_full_scrape_pipeline():
         finally:
             config.DATA_DIR = old_dir
             store.DATA_DIR = old_store_dir
-            server.STATE["scrape_session"] = None
-            server.STATE["scraping"] = False
+
+
+def test_portal_sync_siak_and_credentials():
+    import tempfile
+    import config
+    import credentials
+    import portal_sync
+    old_dir = config.DATA_DIR
+    old_store_dir = store.DATA_DIR
+    with tempfile.TemporaryDirectory() as tmp:
+        config.DATA_DIR = tmp
+        store.DATA_DIR = tmp
+        try:
+            assert credentials.save_credentials("2607775", "rahasia123") is True
+            loaded = credentials.load_credentials()
+            assert loaded == {"nim": "2607775", "password": "rahasia123"}
+            assert credentials.detect_initial_user() == "2607775"
+            credentials.clear_credentials()
+            assert credentials.load_credentials() is None
+
+            st = store.default_store("2607775")
+            st["schedule"] = [
+                {"id": "old_siak", "day": "Senin", "start": "08:00", "end": "09:00", "course": "Lama", "room": "-", "source": "siak"},
+                {"id": "man_1", "day": "Selasa", "start": "10:00", "end": "11:00", "course": "Belajar Mandiri", "room": "Rumah", "source": "manual"},
+            ]
+            html = (
+                "<table><tr><th>MATA KULIAH</th><th>DOSEN</th><th>HARI</th><th>JAM</th><th>RUANGAN</th></tr>"
+                "<tr><td>FISIKA</td><td>Hana Yunansah, S.Si., M.Pd.</td><td>Senin</td><td>19:00 - 21:30</td><td>Ruang 20.4B.04.002</td></tr></table>"
+            )
+            res = portal_sync.apply_siak_pages(st, [html], url_siak="https://student.upi.edu/perkuliahan/jadwal_kuliah")
+            assert res["count"] == 1
+            assert len(res["schedule"]) == 2
+            assert any(x["course"] == "Belajar Mandiri" and x["source"] == "manual" for x in res["schedule"])
+            assert any(x["course"] == "FISIKA" and x["room"] == "Ruang 20.4B.04.002" for x in res["schedule"])
+        finally:
+            config.DATA_DIR = old_dir
+            store.DATA_DIR = old_store_dir
 
 
 def test_parse_courses_and_monitoring():
@@ -412,6 +444,101 @@ def test_spot_attendance_lock():
     # sedangkan pertemuan 3 yang kosong di SPOT tetap mempertahankan 's' manual.
     assert c["spot_meetings"] == ["h", "a", "", ""], c["spot_meetings"]
     assert c["meetings"] == ["h", "a", "s", ""], c["meetings"]
+
+
+def test_engine_bridge_class_hour_rounding():
+    import tempfile
+    import engine_bridge
+    st = store.default_store("roundtest")
+    st["schedule"] = [
+        {"day": "Senin", "start": "07:00", "end": "10:20", "course": "Matdis"},
+        {"day": "Kamis", "start": "13:00", "end": "14:00", "course": "PAI"},
+    ]
+    with tempfile.NamedTemporaryFile(suffix=".tsv", delete=False) as tf:
+        p = tf.name
+    try:
+        engine_bridge._write_tsv(st, p)
+        txt = open(p, encoding="utf-8").read()
+        assert "CLASS\t0\t7\t11\tMatdis" in txt, txt
+        assert "CLASS\t3\t13\t14\tPAI" in txt, txt
+    finally:
+        if os.path.exists(p):
+            os.remove(p)
+
+
+def test_spot_sync_preserves_materi_on_empty_sync():
+    import tempfile
+    import config
+    import portal_sync
+    old_dir = config.DATA_DIR
+    old_store_dir = store.DATA_DIR
+    with tempfile.TemporaryDirectory() as tmp:
+        config.DATA_DIR = tmp
+        store.DATA_DIR = tmp
+        try:
+            st = store.default_store("2607775")
+            st["materi"] = [{"judul": "Slide Rekursif", "url": "https://spot.upi.edu/mhs/url/1", "course": "PD"}]
+            store.save(st)
+            sess = portal_sync.SpotSyncSession("2607775")
+            assert sess.begin(background=False)["ok"] is True
+            # Simulasikan sync gagal/parsial tanpa topik yang terambil
+            res = sess.finish()
+            assert res["ok"] is True
+            reloaded = store.load("2607775")
+            assert len(reloaded["materi"]) == 1 and reloaded["materi"][0]["judul"] == "Slide Rekursif"
+        finally:
+            config.DATA_DIR = old_dir
+            store.DATA_DIR = old_store_dir
+
+
+def test_qt_ui_regressions_and_pdf_table_width():
+    import subprocess
+    code = r"""
+import os, sys
+os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+sys.path.insert(0, r'G:\01_CODING\upi-hub\upi-hub-uas')
+from PySide6.QtGui import QTextLength
+from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton
+from docs.generate_reports import PdfBuilder
+from ui_qt.views_main import AbsensiView, TugasView
+
+app = QApplication(sys.argv)
+
+# 1. PDF table width must be 100% percentage (not 100px fixed)
+b = PdfBuilder()
+b.add_table(["Kolom A", "Kolom B"], [["Isi 1", "Isi 2"]])
+root = b.doc.rootFrame()
+tables = [f for f in root.childFrames() if hasattr(f, "format") and hasattr(f.format(), "width")]
+assert tables, "No table created"
+w = tables[0].format().width()
+assert w.type() == QTextLength.PercentageLength and w.rawValue() == 100, (w.type(), w.rawValue())
+
+# 2. TugasView checkbox toggle must mark task done=True in PySide6
+st = {
+    "tugas": [{"id": "1:1", "judul": "Tugas Uji", "course": "PD", "done": False, "status": "belum"}],
+    "courses": [{
+        "id": "spot_1", "nama": "PD", "sks": 3, "planned": 4, "min_pct": 75,
+        "meetings": ["h", "", "", ""], "spot_meetings": ["h", "", "", ""],
+    }],
+}
+tv = TugasView(lambda: st, lambda d: None)
+tv.refresh()
+cbs = tv.findChildren(QCheckBox)
+assert len(cbs) == 1
+cbs[0].setChecked(True)
+assert st["tugas"][0]["done"] is True, st["tugas"][0]
+
+# 3. AbsensiView SPOT lock disables filled meeting 1 and leaves empty meeting 2 enabled
+av = AbsensiView(lambda: st, lambda d: None)
+av.refresh()
+slot_btns = [btn for btn in av.findChildren(QPushButton) if "\n" in btn.text()]
+assert len(slot_btns) >= 2
+assert slot_btns[0].isEnabled() is False, "Meeting 1 should be SPOT-locked"
+assert slot_btns[1].isEnabled() is True, "Meeting 2 should remain editable"
+print("QT REGRESSION OK")
+"""
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0 and "QT REGRESSION OK" in proc.stdout, (proc.stdout, proc.stderr)
 
 
 if __name__ == "__main__":
