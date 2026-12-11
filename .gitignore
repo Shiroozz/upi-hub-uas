@@ -1,0 +1,20 @@
+# Build artifacts C++
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.lib
+!third_party/webview2/x64/WebView2LoaderStatic.lib
+
+# Runtime WebView2 & Python cache
+webview2-data/
+__pycache__/
+*.pyc
+*.pyo
+
+# Screenshot / log / env lokal
+shot.png
+window-shot.png
+*.log
+.env

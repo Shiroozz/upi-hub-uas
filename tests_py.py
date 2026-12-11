@@ -1,0 +1,393 @@
+"""Test parser & kalkulasi akademik (port dari tests/parser.rs)."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import academics
+import scraper
+import spot_parse
+import store
+
+
+def test_course_id():
+    assert spot_parse.course_id("https://spot.upi.edu/mhs/dashboard/2610008857") == "2610008857"
+    assert spot_parse.course_id("https://spot.upi.edu/mhs") is None
+    assert spot_parse.course_id("https://spot.upi.edu/mhs/dashboard/") is None
+
+
+def test_topic_ids():
+    html = """
+      <a href="/mhs/topik/2610008857/9911">Pertemuan 1</a>
+      <a href="/mhs/topik/2610008857/9912">Pertemuan 2</a>
+      <a href="/mhs/topik/2610008857/9911">duplikat</a>
+      <a href="/mhs/dashboard/2610008857">lain</a>
+    """
+    assert spot_parse.topic_ids(html, "2610008857") == ["9911", "9912"]
+
+
+def test_parse_tugas_form():
+    html = """
+      <form data-tugas="555">
+        <h4>Membuat Makalah</h4>
+        <table>
+          <tr><td>Waktu Pengumpulan</td><td>27-08-2026 16:30 S/D 02-09-2026 23:50</td></tr>
+        </table>
+      </form>
+      <form data-tugas="556">
+        <h4>Tugas Tanpa Tenggat</h4>
+      </form>
+    """
+    tugas = spot_parse.parse_tugas_full(html)
+    assert len(tugas) == 2
+    assert tugas[0]["judul"] == "Membuat Makalah"
+    assert tugas[0]["tenggat"] == "02-09-2026 23:50"
+    assert tugas[0]["deadline_ts"] is not None
+    assert tugas[1]["judul"] == "Tugas Tanpa Tenggat"
+    assert tugas[1]["tenggat"] == "-"
+
+
+def test_parse_tugas_article():
+    html = """
+      <h2 class="font-light">Pertemuan 8</h2>
+      <article class="tgs-item is-terkirim" data-tugas="178662">
+        <header><h4 class="tgs-nama">UTS</h4></header>
+        <div class="tgs-waktu">
+          <dl>
+            <div><dt>Batas pengumpulan</dt><dd>Rab, 14 Okt 2026 · 10:20 WIB</dd></div>
+          </dl>
+        </div>
+      </article>
+      <article class="tgs-item" data-tugas="178663">
+        <header><h4 class="tgs-nama">Tugas 2</h4></header>
+        <div class="tgs-waktu">
+          <dl>
+            <div><dt>Batas pengumpulan</dt><dd>15-10-2026 23:59</dd></div>
+          </dl>
+        </div>
+      </article>
+    """
+    tugas = spot_parse.parse_tugas_full(html)
+    assert len(tugas) == 2
+    assert tugas[0]["task_id"] == "178662"
+    assert tugas[0]["judul"] == "UTS"
+    assert tugas[0]["pertemuan"] == "Pertemuan 8"
+    assert tugas[0]["submitted"] is True
+    assert tugas[0]["deadline_ts"] is not None
+    assert tugas[1]["submitted"] is False
+
+
+def test_parse_materi_baru():
+    html = """
+      <h2 class="font-light">Pertemuan 3 — Normalisasi</h2>
+      <div class="bjr-badan">
+        <h4 class="bjr-nama">Slide Normalisasi</h4>
+        <div class="bjr-desk">Materi tentang 1NF 2NF 3NF</div>
+        <a href="/mhs/url/12345">Unduh PPT (245 KB)</a>
+      </div>
+    """
+    materi = spot_parse.parse_materi(html)
+    assert len(materi) == 1
+    assert materi[0]["judul"] == "Slide Normalisasi"
+    assert materi[0]["deskripsi"] == "Materi tentang 1NF 2NF 3NF"
+    assert materi[0]["pertemuan"] == "Pertemuan 3"
+    assert materi[0]["url"].startswith("https://spot.upi.edu/")
+
+
+def test_parse_materi_lama():
+    html = """
+      <h4>Bab 1: Pengenalan Basis Data</h4>
+      <a href="/files/bab1.pdf">Unduh DOC (245 KB)</a>
+    """
+    materi = spot_parse.parse_materi(html)
+    assert len(materi) == 1
+    assert "Bab 1" in materi[0]["judul"]
+    assert materi[0]["url"].endswith("bab1.pdf")
+
+
+def test_gpa():
+    courses = [
+        {"nama": "A", "sks": 3, "grade": "A"},
+        {"nama": "B", "sks": 2, "grade": "B"},
+        {"nama": "C", "sks": 3, "grade": ""},   # belum dinilai
+    ]
+    r = academics.compute_gpa(courses, [])
+    assert r["ips"] == round((4.0 * 3 + 3.0 * 2) / 5, 2)  # 3.6
+    assert r["sks_sekarang_total"] == 8
+    assert r["sks_sekarang_graded"] == 5
+    # IPK belum ada karena tanpa riwayat & matkul berjalan hanya sebagian?
+    # compute_gpa memasukkan matkul BERGRED saja ke IPK -> 3.6 juga
+    assert r["ipk"] == 3.6
+
+
+def test_gpa_dengan_riwayat():
+    courses = [{"nama": "X", "sks": 3, "grade": "A"}]
+    history = [{"term": "2025/1", "sks": 20, "points": 68.0}]  # IPS 3.4
+    r = academics.compute_gpa(courses, history)
+    assert r["ipk"] == round((68 + 12) / 23, 2)  # 3.478 -> 3.48
+
+
+def test_project_gpa():
+    courses = [
+        {"id": "c1", "nama": "M1", "sks": 3, "grade": ""},
+        {"id": "c2", "nama": "M2", "sks": 3, "grade": ""},
+    ]
+    r = academics.project_gpa(courses, [], {"__default__": "A"})
+    assert r["base"]["ipk"] == 4.0
+    r2 = academics.project_gpa(courses, [], {"__default__": "C"})
+    assert r2["base"]["ipk"] == 2.0
+    # skenario spesifik satu matkul
+    r3 = academics.project_gpa(courses, [], {"c1": "A", "__default__": "C"})
+    assert r3["base"]["ipk"] == 3.0
+
+
+def test_needed_average():
+    courses = [{"nama": "X", "sks": 3, "grade": "A"}]
+    history = [{"term": "2025/1", "sks": 20, "points": 68.0}]
+    r = academics.needed_average(courses, history, 3.6, 10)
+    assert r["feasible"] is True
+    # butuh: (3.6*(23+10) - 80)/10 = (118.8-80)/10 = 3.88
+    assert abs(r["needed_avg"] - 3.88) < 0.02
+
+
+def test_attendance():
+    course = {
+        "nama": "Basis Data", "planned": 16, "min_pct": 75,
+        "meetings": ["h", "h", "a", "s", "i", "h", "", "", "", "", "", "", "", "", "", ""],
+    }
+    s = academics.attendance_summary(course)
+    assert s["held"] == 6
+    assert s["hadir"] == 3
+    assert s["sakit"] == 1 and s["izin"] == 1 and s["alpa"] == 1
+    assert s["pct"] == 50
+    assert s["danger"] is True
+    # present=3 -> 3*100/75 = 4 total bolos diperbolehkan -> 4-6 = -2 -> clamp 0
+    assert s["max_alpha_left"] == 0
+
+
+def test_attendance_aman():
+    course = {
+        "nama": "Kalkulus", "planned": 16, "min_pct": 75,
+        "meetings": ["h"] * 10 + [""] * 6,
+    }
+    s = academics.attendance_summary(course)
+    assert s["pct"] == 100
+    assert s["danger"] is False
+    assert s["max_alpha_left"] == 3  # 10*100/75 = 13.33 -> 13-10 = 3
+
+
+def test_attendance_totals():
+    courses = [
+        {"nama": "A", "meetings": ["h", "h", "h"]},
+        {"nama": "B", "meetings": ["h", "a"]},
+    ]
+    tot = academics.attendance_totals(courses)
+    assert tot["held"] == 5
+    assert tot["hadir"] == 4
+    assert tot["pct"] == 80
+
+
+def test_dashboard_payload():
+    st = store.default_store("2600001")
+    st["tugas"] = [{"id": "1:1", "judul": "Quiz", "done": False, "deadline_ts": 9999999999}]
+    p = scraper.dashboard_payload(st, error="tes error", scraping=True)
+    assert p["user"] == "2600001"
+    assert p["error"] == "tes error"
+    assert p["scraping"] is True
+    assert len(p["tugas"]) == 1
+
+
+def test_full_scrape_pipeline():
+    import tempfile
+    import config
+    import server
+    old_dir = config.DATA_DIR
+    old_store_dir = store.DATA_DIR
+    with tempfile.TemporaryDirectory() as tmp:
+        config.DATA_DIR = tmp
+        store.DATA_DIR = tmp
+        server.STATE["scrape_session"] = None
+        server.STATE["scraping"] = False
+        server.STATE["user"] = "default"
+        server.STATE["last_error"] = None
+        try:
+            r1 = server.scrape_begin(False)
+            assert r1["ok"] is True
+            mhs_html = (
+                '<p class="profile-text">BUDI SANTOSO 2607775</p>'
+                '<table><tr><td>TR200</td><td><a href="/mhs/dashboard/12345">Algoritma</a></td>'
+                '<td>3</td><td>Dosen A</td><td>2026/2027</td></tr></table>'
+            )
+            r2 = server.scrape_handle_mhs(mhs_html)
+            assert r2["ok"] is True and len(r2["next"]) == 1
+            crs_html = '<a href="/mhs/topik/12345/999">Detail</a>'
+            r3 = server.scrape_handle_course("12345", "Algoritma", crs_html)
+            assert r3["ok"] is True and len(r3["next"]) == 2
+            tgs_html = '<article class="tgs-item" data-tugas="77"><h4 class="tgs-nama">Tugas 1</h4></article>'
+            mat_html = '<div class="bjr-badan"><h4 class="bjr-nama">Slide 1</h4><a href="/mhs/url/88">Unduh</a></div>'
+            r4 = server.scrape_handle_topic("12345", "999", tgs_html, mat_html)
+            assert r4["ok"] is True
+            mon_html = (
+                '<div><h4>REKAP KEHADIRAN ANDA SEMESTER INI</h4>'
+                '<p>80% hadir 4 dari 5 pertemuan yang sudah dipresensi</p>'
+                '<div><span class="hadir">1</span><span class="hadir">2</span>'
+                '<span class="hadir">3</span><span class="tidak-hadir">4</span>'
+                '<span class="hadir">5</span><span class="belum">6</span></div></div>'
+            )
+            r4m = server.scrape_handle_monitoring("12345", mon_html)
+            assert r4m["ok"] is True
+            r5 = server.scrape_finish()
+            assert r5["ok"] is True and r5["done"] is True
+            st = r5["state"]
+            assert st["user"] == "2607775"
+            assert st["error"] is None
+            assert len(st["tugas"]) == 1 and st["tugas"][0]["judul"] == "Tugas 1"
+            assert len(st["materi"]) == 1 and st["materi"][0]["judul"] == "Slide 1"
+            assert len(st["attendance_courses"]) == 1
+            att = st["attendance_courses"][0]
+            assert att["hadir"] == 4 and att["alpa"] == 1 and att["pct"] == 80
+            assert att["sks"] == 3 and len(att["meetings"]) == 6
+            assert att["has_spot_snapshot"] is True
+        finally:
+            config.DATA_DIR = old_dir
+            store.DATA_DIR = old_store_dir
+            server.STATE["scrape_session"] = None
+            server.STATE["scraping"] = False
+
+
+def test_parse_courses_and_monitoring():
+    mhs = (
+        '<p class="profile-text">GHEYSAR VATTAN 2607775</p>'
+        '<table><tr><td>KU100</td><td><a href="/mhs/dashboard/2610008867">PAI</a></td>'
+        '<td>2</td><td>Dr. Arif</td><td>2026/2027</td></tr></table>'
+    )
+    assert spot_parse.extract_student_name(mhs) == "GHEYSAR VATTAN"
+    cs = spot_parse.parse_courses_mhs(mhs)
+    assert len(cs) == 1 and cs[0]["kode"] == "KU100" and cs[0]["sks"] == 2
+    mon_strip = (
+        '<section class="mon-rekap"><ol class="mon-strip">'
+        '<li><a class="mon-titik is-hadir">1</a></li>'
+        '<li><a class="mon-titik is-tidak">2</a></li>'
+        '<li><span class="mon-titik is-belum">3</span></li>'
+        '<li><span class="mon-titik is-terkunci">4</span></li>'
+        '</ol></section>'
+    )
+    ms = spot_parse.parse_monitoring(mon_strip)
+    assert ms["meetings"] == ["h", "a", "", ""] and ms["planned"] == 4
+    mon_fallback = '<div><h4>REKAP KEHADIRAN ANDA SEMESTER INI</h4><p>100% hadir 6 dari 6 pertemuan</p></div>'
+    m = spot_parse.parse_monitoring(mon_fallback)
+    assert m["meetings"][:6] == ["h"] * 6 and len(m["meetings"]) == 16
+
+
+def test_pdf_converter():
+    import struct
+    import zlib
+    import pdf_tools
+
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    # Buat PNG 2x2 RGBA valid di memori
+    ihdr = struct.pack(">IIBBBBB", 2, 2, 8, 6, 0, 0, 0)
+    raw_rows = b"\x00" + (b"\xff\x00\x00\xff" * 2) + b"\x00" + (b"\x00\xff\x00\x80" * 2)
+    png_bytes = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw_rows)) + _chunk(b"IEND", b"")
+
+    pdf_bytes, pages = pdf_tools.images_to_pdf(
+        [{"name": "tes.png", "bytes": png_bytes}, {"name": "tes2.png", "bytes": png_bytes}],
+        page_size="a4", orientation="auto", margin="small",
+    )
+    assert pages == 2
+    assert pdf_bytes.startswith(b"%PDF-1.4") and b"%%EOF" in pdf_bytes
+    assert b"/Count 2" in pdf_bytes
+
+    txt_pdf, tpages = pdf_tools.text_to_pdf(
+        "Halo UPI!\n" + ("Baris uji panjang " * 12 + "\n") * 5,
+        title="Laporan Praktikum", page_size="a4", font="courier", font_size=11,
+    )
+    assert tpages >= 1
+    assert txt_pdf.startswith(b"%PDF-1.4") and b"%%EOF" in txt_pdf
+
+    entry = pdf_tools.cache_put(txt_pdf, "hasil", tpages)
+    assert entry["filename"] == "hasil.pdf"
+    assert pdf_tools.cache_get(entry["id"])["bytes"] == txt_pdf
+
+
+def test_siak_schedule_parser():
+    import siak_parse
+    html = """
+    <div>Program Studi: Rekayasa Perangkat Lunak</div>
+    <table>
+      <tr><th>Hari</th><th>Jam</th><th>Kode</th><th>Mata Kuliah</th><th>Ruang</th></tr>
+      <tr><td>Senin</td><td>08.00 - 10.30</td><td>TR200</td><td>Pemrograman Dasar</td><td>Lab Komputer 1</td></tr>
+      <tr><td>Rabu</td><td>13:00-14:40</td><td>TR102</td><td>Matematika Diskrit</td><td>R.204</td></tr>
+    </table>
+    """
+    parsed = siak_parse.parse_siak_schedule(html)
+    assert parsed["profile"].get("prodi") == "Rekayasa Perangkat Lunak", parsed
+    sch = parsed["schedule"]
+    assert len(sch) == 2, sch
+    assert sch[0]["day"] == "Senin" and sch[0]["start"] == "08:00" and sch[0]["end"] == "10:30"
+    assert sch[0]["course"] == "Pemrograman Dasar" and sch[0]["room"] == "Lab Komputer 1"
+    assert sch[1]["day"] == "Rabu" and sch[1]["start"] == "13:00" and sch[1]["end"] == "14:40"
+
+
+def test_siak_two_column_schedule():
+    import siak_parse
+    html = """
+    <table>
+      <tr><th>Hari</th><th>Mulai</th><th>Selesai</th><th>Mata Kuliah</th><th>Ruang</th></tr>
+      <tr><td>Selasa</td><td>07:00</td><td>09:30</td><td>Algoritma dan Struktur Data</td><td>C-301</td></tr>
+    </table>
+    """
+    parsed = siak_parse.parse_siak_schedule(html)
+    sch = parsed["schedule"]
+    assert len(sch) == 1, sch
+    assert sch[0]["day"] == "Selasa" and sch[0]["start"] == "07:00" and sch[0]["end"] == "09:30"
+    assert sch[0]["course"] == "Algoritma dan Struktur Data" and sch[0]["room"] == "C-301"
+
+
+def test_spot_attendance_lock():
+    import scraper
+    st = store.default_store("locktest")
+    st["courses"] = [{
+        "id": "spot_12345",
+        "spot_cid": "12345",
+        "nama": "PEMROGRAMAN DASAR",
+        "sks": 4,
+        "planned": 4,
+        "meetings": ["h", "i", "s", ""],
+        "spot_meetings": ["h", "", "", ""],
+        "manual_attendance": True,
+    }]
+    mon_html = (
+        '<section class="mon-rekap"><ol class="mon-strip">'
+        '<li><a class="mon-titik is-hadir">1</a></li>'
+        '<li><a class="mon-titik is-tidak">2</a></li>'
+        '<li><span class="mon-titik is-belum">3</span></li>'
+        '<li><span class="mon-titik is-terkunci">4</span></li>'
+        '</ol></section>'
+    )
+    scraper.apply_scrape(st, {"monitoring": {"12345": mon_html}}, background=False)
+    c = st["courses"][0]
+    # Pertemuan 1 & 2 dari SPOT mengunci slot (menimpa editan manual 'i'),
+    # sedangkan pertemuan 3 yang kosong di SPOT tetap mempertahankan 's' manual.
+    assert c["spot_meetings"] == ["h", "a", "", ""], c["spot_meetings"]
+    assert c["meetings"] == ["h", "a", "s", ""], c["meetings"]
+
+
+if __name__ == "__main__":
+    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    failed = 0
+    for fn in fns:
+        try:
+            fn()
+            print(f"PASS {fn.__name__}")
+        except AssertionError as e:
+            failed += 1
+            print(f"FAIL {fn.__name__}: {e}")
+        except Exception as e:
+            failed += 1
+            print(f"ERROR {fn.__name__}: {type(e).__name__}: {e}")
+    print(f"\n{len(fns)-failed}/{len(fns)} lulus")
+    sys.exit(1 if failed else 0)

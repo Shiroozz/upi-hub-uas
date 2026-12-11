@@ -1,0 +1,3 @@
+beautifulsoup4>=4.12.0
+# Opsional untuk format gambar WEBP/BMP/GIF di Konverter PDF:
+# Pillow>=10.0.0
