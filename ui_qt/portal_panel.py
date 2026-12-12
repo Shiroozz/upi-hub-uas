@@ -160,12 +160,13 @@ class PortalPanel(QWidget):
         """
         self.page_obj.runJavaScript(js)
 
-    def fetch_url_in_session(self, url: str, callback, timeout_ms: int = 20000) -> None:
+    def fetch_url_in_session(self, url: str, callback, timeout_ms: int = 25000) -> None:
         """Ambil HTML URL di dalam sesi login WebEngine (lolos Cloudflare/SSO)."""
+        self._last_fetch_error = ""
         url_js = _js_str(url)
         kick = f"""
         (function(){{
-          window.__upihubFetchRes = null;
+          window.__upihubFetchRes = '__PENDING__';
           function b64(s){{
             var e = new TextEncoder().encode(s);
             var r = '';
@@ -173,9 +174,13 @@ class PortalPanel(QWidget):
             return btoa(r);
           }}
           fetch({url_js}, {{credentials: 'include'}})
-            .then(function(r){{ return r.ok ? r.text() : ''; }})
-            .then(function(txt){{ window.__upihubFetchRes = b64(txt || ''); }})
-            .catch(function(){{ window.__upihubFetchRes = ''; }});
+            .then(function(r){{
+              return r.text().then(function(txt){{
+                var tag = r.ok ? 'OK' : 'HTTP';
+                window.__upihubFetchRes = tag + '|' + r.status + '|' + b64(txt || '');
+              }});
+            }})
+            .catch(function(e){{ window.__upihubFetchRes = 'ERR|' + String(e); }});
           return 'ok';
         }})();
         """
@@ -190,23 +195,42 @@ class PortalPanel(QWidget):
             if elapsed["ms"] > timeout_ms:
                 timer.stop()
                 timer.deleteLater()
+                self._last_fetch_error = "Timeout mengambil halaman portal."
                 callback("")
                 return
 
             def _got(val):
-                if val is None:
+                if not isinstance(val, str) or not val.startswith(("OK|", "HTTP|", "ERR|")):
                     return
                 if not timer.isActive():
                     return
                 timer.stop()
                 timer.deleteLater()
-                if not val:
+                if val.startswith("ERR|"):
+                    self._last_fetch_error = f"Kesalahan jaringan/JS: {val[4:120]}"
                     callback("")
                     return
-                try:
-                    callback(base64.b64decode(val).decode("utf-8", errors="replace"))
-                except Exception:
+                parts = val.split("|", 2)
+                if len(parts) < 3:
+                    self._last_fetch_error = "Format respons fetch tidak valid."
                     callback("")
+                    return
+                tag, status_s, b64_txt = parts
+                try:
+                    html = base64.b64decode(b64_txt).decode("utf-8", errors="replace") if b64_txt else ""
+                except Exception:
+                    html = ""
+                if tag == "HTTP":
+                    if status_s == "403" and ("Just a moment" in html or "cloudflare" in html.lower()):
+                        self._last_fetch_error = (
+                            "SPOT masih menampilkan verifikasi Cloudflare (HTTP 403). "
+                            "Buka tab SPOT dan tunggu dashboard tampil penuh, lalu Sync lagi."
+                        )
+                    else:
+                        self._last_fetch_error = f"Portal mengembalikan HTTP {status_s}."
+                    callback("")
+                    return
+                callback(html)
 
             self.page_obj.runJavaScript("window.__upihubFetchRes", _got)
 
@@ -260,7 +284,9 @@ class PortalPanel(QWidget):
             if not html:
                 session.session = None
                 session.active = False
-                on_finished({"ok": False, "error": "Gagal mengambil dashboard SPOT. Pastikan sudah login di tab SPOT."})
+                detail = getattr(self, "_last_fetch_error", "") or ""
+                msg = detail if detail else "Gagal mengambil dashboard SPOT. Pastikan sudah login di tab SPOT."
+                on_finished({"ok": False, "error": msg})
                 return
             r = session.handle_mhs(html)
             if not r.get("ok"):
@@ -302,7 +328,7 @@ class PortalPanel(QWidget):
         """Ambil HTML HANYA dari halaman Jadwal Kuliah SIAK (/perkuliahan/jadwal_kuliah)."""
         js = """
         (function(){
-          window.__upihubSiakRes = null;
+          window.__upihubSiakRes = '__PENDING__';
           function b64(s){
             var e = new TextEncoder().encode(s);
             var r = '';
@@ -311,7 +337,7 @@ class PortalPanel(QWidget):
           }
           var href = location.href || '';
           if (/sso\\.upi\\.edu|periksa\\.upi\\.edu|keycloak|\\/cas\\/login/i.test(href)) {
-            window.__upihubSiakRes = JSON.stringify({url: href, pages_b64: [], not_logged_in: true});
+            window.__upihubSiakRes = 'OK|' + JSON.stringify({url: href, pages_b64: [], not_logged_in: true});
             return 'ok';
           }
           var pages = [];
@@ -327,7 +353,7 @@ class PortalPanel(QWidget):
                 } catch(e) {}
               }
             } catch(e) {}
-            window.__upihubSiakRes = JSON.stringify({url: href, pages_b64: pages});
+            window.__upihubSiakRes = 'OK|' + JSON.stringify({url: href, pages_b64: pages});
             return 'ok';
           }
           var targetUrl = '';
@@ -347,10 +373,10 @@ class PortalPanel(QWidget):
             .then(function(r){ return r.ok ? r.text() : ''; })
             .then(function(html){
               if (html) pages.push(b64(html));
-              window.__upihubSiakRes = JSON.stringify({url: targetUrl, pages_b64: pages});
+              window.__upihubSiakRes = 'OK|' + JSON.stringify({url: targetUrl, pages_b64: pages});
             })
             .catch(function(){
-              window.__upihubSiakRes = JSON.stringify({url: targetUrl, pages_b64: pages});
+              window.__upihubSiakRes = 'OK|' + JSON.stringify({url: targetUrl, pages_b64: pages});
             });
           return 'ok';
         })();
@@ -370,12 +396,12 @@ class PortalPanel(QWidget):
                 return
 
             def _got(val):
-                if not val or not timer.isActive():
+                if not isinstance(val, str) or not val.startswith("OK|") or not timer.isActive():
                     return
                 timer.stop()
                 timer.deleteLater()
                 try:
-                    data = json.loads(val)
+                    data = json.loads(val[3:])
                 except Exception:
                     callback([], "", False)
                     return
@@ -387,7 +413,7 @@ class PortalPanel(QWidget):
                         pass
                 callback(pages, data.get("url", ""), bool(data.get("not_logged_in")))
 
-            self.page_obj.runJavaScript("window.__upihubSiakRes || ''", _got)
+            self.page_obj.runJavaScript("window.__upihubSiakRes", _got)
 
         timer.timeout.connect(_poll)
         timer.start()

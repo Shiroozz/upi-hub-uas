@@ -559,6 +559,56 @@ print("QT REGRESSION OK")
     assert proc.returncode == 0 and "QT REGRESSION OK" in proc.stdout, (proc.stdout, proc.stderr)
 
 
+def test_portal_fetch_waits_past_js_null_pending():
+    """Regresi: di PySide6, JS null -> Python '' (bukan None); fetch tidak boleh batal di 40ms pertama."""
+    import subprocess
+    code = r"""
+import os, sys
+os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+sys.path.insert(0, r'G:\01_CODING\upi-hub\upi-hub-uas')
+from PySide6 import QtWebEngineWidgets
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+from ui_qt.portal_panel import PortalPanel
+
+app = QApplication(sys.argv)
+panel = PortalPanel("about:blank")
+got = {"html": None}
+
+def on_loaded(ok):
+    # Override window.fetch di halaman about:blank agar merespons setelah 250ms (> interval poll 40ms)
+    stub = '''
+    window.fetch = function(url, opts) {
+      return new Promise(function(resolve) {
+        setTimeout(function() {
+          resolve({
+            ok: true,
+            status: 200,
+            text: function() { return Promise.resolve('<html><body>DASHBOARD_SPOT_OK</body></html>'); }
+          });
+        }, 250);
+      });
+    };
+    '''
+    def start_fetch(_):
+        def done(html):
+            got["html"] = html
+            panel.shutdown()
+            PortalPanel.shutdown_profile()
+            app.quit()
+        panel.fetch_url_in_session("https://spot.upi.edu/mhs", done, timeout_ms=3000)
+    panel.page_obj.runJavaScript(stub, start_fetch)
+
+panel.view.loadFinished.connect(on_loaded)
+QTimer.singleShot(5000, app.quit)
+app.exec()
+assert got["html"] and "DASHBOARD_SPOT_OK" in got["html"], f"Expected HTML, got {got['html']!r}"
+print("FETCH WAIT OK")
+"""
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0 and "FETCH WAIT OK" in proc.stdout, (proc.stdout, proc.stderr)
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0
