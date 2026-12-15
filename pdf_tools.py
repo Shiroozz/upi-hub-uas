@@ -337,9 +337,9 @@ def images_to_pdf(
         raise ValueError("Pilih minimal 1 gambar untuk dikonversi.")
 
     decoded = [_decode_image(it["bytes"], it.get("name", "")) for it in items]
-    size_key = (page_size or "a4").lower()
-    orient = (orientation or "auto").lower()
-    m_pt = MARGINS.get((margin or "small").lower(), 20.0)
+    size_key = (page_size or "a4").strip().lower()
+    orient = (orientation or "auto").strip().lower()
+    m_pt = MARGINS.get((margin or "small").strip().lower(), 20.0)
 
     # Objek 1: Catalog, Objek 2: Pages
     # Tiap halaman i (0..k-1) memakai 3 objek: Page, Content, Image XObject
@@ -428,6 +428,7 @@ def _pdf_safe_text(s: str) -> str:
 def _wrap_line(line: str, max_chars: int) -> list:
     if not line:
         return [""]
+    line = line.replace("\t", "    ")
     if len(line) <= max_chars:
         return [line]
     res = []
@@ -458,28 +459,58 @@ def text_to_pdf(
     if not (text or "").strip():
         raise ValueError("Isi teks masih kosong.")
 
-    pw, ph = PAGE_SIZES.get((page_size or "a4").lower(), PAGE_SIZES["a4"])
-    m_pt = max(24.0, MARGINS.get((margin or "medium").lower(), 40.0))
-    fs = max(8, min(int(font_size or 11), 20))
-    is_mono = (font or "").lower() in ("courier", "mono", "monospace")
-    pdf_font = "/Courier" if is_mono else "/Helvetica"
-    char_w = fs * (0.60 if is_mono else 0.50)
+    pw, ph = PAGE_SIZES.get((page_size or "a4").strip().lower(), PAGE_SIZES["a4"])
+    m_pt = max(24.0, MARGINS.get((margin or "medium").strip().lower(), 40.0))
+    fs = max(8, min(int(font_size or 11), 24))
+    font_key = (font or "helvetica").strip().lower()
+    is_mono = font_key in ("courier", "mono", "monospace")
+    is_times = font_key in ("times", "times-roman", "serif")
+    if is_mono:
+        pdf_font = "/Courier"
+        bold_font = "/Courier-Bold"
+        char_w = fs * 0.60
+    elif is_times:
+        pdf_font = "/Times-Roman"
+        bold_font = "/Times-Bold"
+        char_w = fs * 0.50
+    else:
+        pdf_font = "/Helvetica"
+        bold_font = "/Helvetica-Bold"
+        char_w = fs * 0.50
+
     max_chars = max(20, int((pw - 2 * m_pt) / char_w))
     leading = fs * 1.45
 
     lines = []
     for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        lines.extend(_wrap_line(raw_line, max_chars))
+        expanded = raw_line.replace("\t", "    ")
+        lines.extend(_wrap_line(expanded, max_chars))
+
+    # Wrap judul panjang & hitung ruang vertikal judul halaman 1 secara akurat
+    title_clean = (title or "").strip()
+    title_fs = fs + 4
+    title_leading = title_fs * 1.25
+    title_char_w = title_fs * (0.60 if is_mono else 0.54)
+    title_max_chars = max(12, int((pw - 2 * m_pt) / title_char_w))
+    title_lines = []
+    if title_clean:
+        for tline in title_clean.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+            t_exp = tline.replace("\t", "    ").strip()
+            if t_exp:
+                title_lines.extend(_wrap_line(t_exp, title_max_chars))
+    title_block_h = (
+        title_fs + (len(title_lines) - 1) * title_leading + 18.0
+        if title_lines else 0.0
+    )
 
     # Bagi ke halaman
     footer_space = 26.0
-    title_clean = (title or "").strip()
     pages_lines = []
     idx = 0
     while idx < len(lines):
-        top_offset = (fs + 22.0) if (idx == 0 and title_clean) else 0.0
+        top_offset = title_block_h if (idx == 0 and title_lines) else 0.0
         usable_h = ph - 2 * m_pt - footer_space - top_offset
-        per_page = max(1, int(usable_h // leading))
+        per_page = max(1, int((usable_h - fs) // leading) + 1) if usable_h >= fs else 1
         pages_lines.append(lines[idx:idx + per_page])
         idx += per_page
 
@@ -488,7 +519,7 @@ def text_to_pdf(
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"",
         f"<< /Type /Font /Subtype /Type1 /BaseFont {pdf_font} /Encoding /WinAnsiEncoding >>".encode("ascii"),
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+        f"<< /Type /Font /Subtype /Type1 /BaseFont {bold_font} /Encoding /WinAnsiEncoding >>".encode("ascii"),
     ]
     page_refs = []
     total_pages = len(pages_lines)
@@ -496,12 +527,20 @@ def text_to_pdf(
     for pno, plines in enumerate(pages_lines, start=1):
         cmds = []
         y = ph - m_pt
-        if pno == 1 and title_clean:
-            y -= (fs + 4)
-            cmds.append(f"BT /F2 {fs + 4} Tf {m_pt:.2f} {y:.2f} Td ({_pdf_safe_text(title_clean)}) Tj ET")
-            y -= 8
+        if pno == 1 and title_lines:
+            y -= title_fs
+            cmds.append(f"BT /F2 {title_fs} Tf {title_leading:.2f} TL {m_pt:.2f} {y:.2f} Td")
+            for ti, tline in enumerate(title_lines):
+                tsafe = _pdf_safe_text(tline)
+                if ti == 0:
+                    cmds.append(f"({tsafe}) Tj")
+                else:
+                    cmds.append(f"T* ({tsafe}) Tj")
+            cmds.append("ET")
+            y -= (len(title_lines) - 1) * title_leading
+            y -= 8.0
             cmds.append(f"0.85 0.88 0.92 RG 0.8 w {m_pt:.2f} {y:.2f} m {pw - m_pt:.2f} {y:.2f} l S")
-            y -= (leading + 4)
+            y -= (fs + 10.0)
         else:
             y -= fs
 

@@ -6,13 +6,14 @@
  *  2. Percabangan (if, if-else, switch-case)
  *  3. Perulangan (for, while, do-while)
  *  4. Array 1D, Array 2D, dan Array Multidimensi
- *  5. Fungsi, Prosedur, dan String
+ *  5. Fungsi, Prosedur, dan String (termasuk pemotongan UTF-8 aman)
  *  6. Rekursif (Backtracking, Merge Sort, Binary Search, Levenshtein, DFS, Fuzzy Match)
  *  7. Pointer (struct pointer, swap pointer, passing baris array 2D tanpa mutasi)
  *
- * Dapat dikompilasi sebagai:
- *  - engine.exe : Mode CLI interaktif & JSON pipe untuk engine_bridge.py / app.py
- *  - engine.dll     : Shared library (opsional via ctypes)
+ * Mode eksekusi engine.exe:
+ *  - engine.exe --json <file.tsv> [query]                  : Analisis penuh JSON untuk engine_bridge.py
+ *  - engine.exe --whatif <file.tsv> <id> <+H> <+I> <+A>    : Simulasi absen What-If via simulasiAbsenRow()
+ *  - engine.exe [file.tsv]                                 : Mode CLI interaktif (otomatis muat data demo jika kosong)
  */
 
 #include <algorithm>
@@ -25,6 +26,8 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -32,11 +35,14 @@
 static const int MAX_MATKUL    = 24;
 static const int MAX_PERTEMUAN = 16;
 static const int MAX_TUGAS     = 128;
-static const int MAX_MATERI    = 160;
+static const int MAX_MATERI    = 512;
 static const int MAX_SIM       = 10000;
+static const int START_HOUR    = 7;   // Kuliah UPI mulai jam 07:00
+static const int MAX_SLOTS     = 13;  // 07:00 s.d. 19:00 (13 slot jam)
 
 // Urutan nilai UPI (A..E)
 static const char* GRADE_NAMES[7] = {"A", "AB", "B", "BC", "C", "D", "E"};
+static const char* DAY_NAMES[7]   = {"Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"};
 
 // ------------------------------------------------------------------
 // Struct Data Utama (diakses via Pointer)
@@ -45,25 +51,25 @@ struct Course {
     std::string id;
     std::string kode;
     std::string nama;
-    int sks;
-    int min_pct;
-    int planned;
+    int sks = 0;
+    int min_pct = 75;
+    int planned = 16;
     std::string grade;
-    double komponen[4]; // [0]=Absen, [1]=Tugas, [2]=UTS, [3]=UAS
-    double bobot[4];    // default: 10, 25, 30, 35
-    char meetings[MAX_PERTEMUAN]; // 'h','s','i','a','-'
+    double komponen[4] = {90.0, 80.0, 75.0, 0.0}; // [0]=Absen, [1]=Tugas, [2]=UTS, [3]=UAS
+    double bobot[4]    = {10.0, 25.0, 30.0, 35.0}; // default: 10, 25, 30, 35
+    char meetings[MAX_PERTEMUAN] = {'-','-','-','-','-','-','-','-','-','-','-','-','-','-','-','-'};
 };
 
 struct Tugas {
     std::string id;
     std::string judul;
     std::string course;
-    int sks;
-    double hours_left;
-    int est_hours;
-    int done;
-    int week_idx; // 0..15
-    double priority_score;
+    int sks = 0;
+    double hours_left = 0.0;
+    int est_hours = 3;
+    int done = 0;
+    int week_idx = 0; // 0..15
+    double priority_score = 0.0;
 };
 
 struct Materi {
@@ -72,8 +78,6 @@ struct Materi {
     std::string pertemuan;
     std::string url;
     std::string deskripsi;
-    int course_idx;
-    int meeting_idx;
 };
 
 struct GraphNode {
@@ -84,7 +88,7 @@ struct GraphNode {
 };
 
 // ------------------------------------------------------------------
-// Fungsi & Prosedur Dasar: Konversi Nilai (switch-case), String
+// Fungsi & Prosedur Dasar: Konversi Nilai (switch-case), String, UTF-8
 // ------------------------------------------------------------------
 double gradeToPoints(const std::string& g) {
     std::string u;
@@ -113,6 +117,8 @@ double gradeIndexToPoints(int idx) {
 }
 
 std::string scoreToGrade(double skor) {
+    if (std::isnan(skor) || skor < 0.0) skor = 0.0;
+    if (skor > 100.0) skor = 100.0;
     int bucket = (int)(skor / 5.0);
     switch (bucket) {
         case 20: case 19: case 18: case 17: return "A";   // >= 85
@@ -154,6 +160,16 @@ std::string trimStr(const std::string& s) {
     return s.substr(a, b - a);
 }
 
+// Potong string UTF-8 secara aman di batas codepoint (tidak pernah membelah multi-byte UTF-8)
+std::string utf8Truncate(const std::string& s, size_t maxBytes) {
+    if (s.size() <= maxBytes) return s;
+    size_t len = maxBytes;
+    while (len > 0 && (((unsigned char)s[len] & 0xC0) == 0x80)) {
+        len--;
+    }
+    return s.substr(0, len);
+}
+
 std::string jsonEscape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 8);
@@ -175,6 +191,15 @@ std::string jsonEscape(const std::string& s) {
         }
     }
     return out;
+}
+
+static std::string cleanAlnumToken(const std::string& raw) {
+    std::string tok;
+    tok.reserve(raw.size());
+    for (unsigned char ch : raw) {
+        if (std::isalnum(ch)) tok.push_back((char)std::tolower(ch));
+    }
+    return tok;
 }
 
 // ------------------------------------------------------------------
@@ -220,7 +245,6 @@ static void cariKombinasiRekursif(
     Course* c = courses + idx; // pointer arithmetic
     double knownPts = gradeToPoints(c->grade);
     if (knownPts >= 0.0) {
-        // Sudah ada nilai resmi
         int gIdx = 2;
         for (int g = 0; g < 7; g++) {
             if (std::fabs(gradeIndexToPoints(g) - knownPts) < 0.01) { gIdx = g; break; }
@@ -234,15 +258,28 @@ static void cariKombinasiRekursif(
         return;
     }
 
-    // Prune: jika sisa semua dapat A masih di bawah target, hentikan cabang ini
+    // Prune: cek total SKS > 0 sebelum pembagian untuk cegah NaN & rekursi 5^n
     double maxRemPts = 0.0;
     int remSks = 0;
     for (int j = idx; j < n; j++) {
         double p = gradeToPoints((courses + j)->grade);
-        maxRemPts += ((p >= 0.0) ? p : 4.0) * (courses + j)->sks;
-        remSks += (courses + j)->sks;
+        int s = std::max(0, (courses + j)->sks);
+        maxRemPts += ((p >= 0.0) ? p : 4.0) * s;
+        remSks += s;
     }
-    if ((histPoints + curPoints + maxRemPts) / (double)(histSks + curSks + remSks) + 1e-6 < targetIpk) {
+    int totPossibleSks = histSks + curSks + remSks;
+    if (totPossibleSks <= 0) return;
+    if ((histPoints + curPoints + maxRemPts) / (double)totPossibleSks + 1e-6 < targetIpk) {
+        return;
+    }
+
+    // Matkul 0 SKS tidak memengaruhi IPK; hindari percabangan 5x sia-sia
+    if (c->sks <= 0) {
+        currentGrades[idx] = 2; // B default
+        cariKombinasiRekursif(
+            courses, n, idx + 1, skenario, histPoints, histSks, targetIpk,
+            currentGrades, curPoints, curSks, curEffort, results, maxResults
+        );
         return;
     }
 
@@ -261,36 +298,76 @@ static void cariKombinasiRekursif(
 }
 
 // ------------------------------------------------------------------
-// 2. Kalkulator Minimal Nilai UTS/UAS (Pointer + Array 2D + Switch)
+// 2. Kalkulator Minimal Nilai UAS (Struct Pointer m->komponen & m->bobot + Switch)
 // ------------------------------------------------------------------
 struct GradeBreakdownOut {
     double current_weighted;
     double needed_uas_A;
     double needed_uas_AB;
     double needed_uas_B;
+    double needed_uas_BC;
+    double needed_uas_C;
+    double bobot[4];
     std::string projected_grade;
 };
 
-GradeBreakdownOut hitungMinimalUAS(Course* m, double nilaiMatkul[4], double bobotMatkul[4]) {
-    // nilaiMatkul: [0]=Absen, [1]=Tugas, [2]=UTS, [3]=UAS
+static double resolveEffectiveBobot(const Course* m, double effBobot[4]) {
+    static const double DEF_BOBOT[4] = {10.0, 25.0, 30.0, 35.0};
     double sumBobot = 0.0;
-    for (int i = 0; i < 4; i++) sumBobot += bobotMatkul[i];
-    if (sumBobot <= 0.0) sumBobot = 100.0;
+    if (m) {
+        for (int i = 0; i < 4; i++) {
+            double b = (std::isnan(m->bobot[i]) || m->bobot[i] < 0.0) ? 0.0 : m->bobot[i];
+            effBobot[i] = b;
+            sumBobot += b;
+        }
+    }
+    if (sumBobot <= 1e-9) {
+        sumBobot = 0.0;
+        for (int i = 0; i < 4; i++) {
+            effBobot[i] = DEF_BOBOT[i];
+            sumBobot += DEF_BOBOT[i];
+        }
+    }
+    return sumBobot;
+}
+
+double hitungMinimalUAS(const Course* m, double targetSkor) {
+    if (!m) return 0.0;
+    double effBobot[4];
+    double sumBobot = resolveEffectiveBobot(m, effBobot);
 
     double w03 = 0.0;
     for (int i = 0; i < 3; i++) {
-        w03 += nilaiMatkul[i] * (bobotMatkul[i] / sumBobot);
+        w03 += m->komponen[i] * (effBobot[i] / sumBobot);
     }
-    double wUas = bobotMatkul[3] / sumBobot;
-    if (wUas <= 1e-6) wUas = 0.35;
+    double wUas = effBobot[3] / sumBobot;
+    // Jika bobot UAS == 0, UAS tidak memengaruhi nilai akhir (cegah pembagian nol)
+    if (wUas <= 1e-9) {
+        return (w03 + 1e-9 >= targetSkor) ? 0.0 : 999.0;
+    }
+    return (targetSkor - w03) / wUas;
+}
 
-    GradeBreakdownOut out;
-    out.current_weighted = w03 + nilaiMatkul[3] * wUas;
-    out.needed_uas_A  = (gradeTargetMinScore("A")  - w03) / wUas;
-    out.needed_uas_AB = (gradeTargetMinScore("AB") - w03) / wUas;
-    out.needed_uas_B  = (gradeTargetMinScore("B")  - w03) / wUas;
+GradeBreakdownOut hitungBreakdownNilai(const Course* m) {
+    GradeBreakdownOut out = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, {10.0, 25.0, 30.0, 35.0}, "E"};
+    if (!m) return out;
+
+    double effBobot[4];
+    double sumBobot = resolveEffectiveBobot(m, effBobot);
+
+    double weighted = 0.0;
+    for (int i = 0; i < 4; i++) {
+        out.bobot[i] = effBobot[i];
+        weighted += m->komponen[i] * (effBobot[i] / sumBobot);
+    }
+
+    out.current_weighted = weighted;
+    out.needed_uas_A  = hitungMinimalUAS(m, gradeTargetMinScore("A"));
+    out.needed_uas_AB = hitungMinimalUAS(m, gradeTargetMinScore("AB"));
+    out.needed_uas_B  = hitungMinimalUAS(m, gradeTargetMinScore("B"));
+    out.needed_uas_BC = hitungMinimalUAS(m, gradeTargetMinScore("BC"));
+    out.needed_uas_C  = hitungMinimalUAS(m, gradeTargetMinScore("C"));
     out.projected_grade = scoreToGrade(out.current_weighted);
-    (void)m;
     return out;
 }
 
@@ -324,14 +401,37 @@ static void mergeTugas(Tugas* arr, int l, int m, int r) {
 
 void mergeSortTugasRekursif(Tugas* arr, int l, int r) {
     if (l >= r) return;
+    if (r - l == 1) {
+        if ((arr + l)->priority_score < (arr + r)->priority_score) {
+            swapTugas(arr + l, arr + r);
+        }
+        return;
+    }
     int m = l + (r - l) / 2;
     mergeSortTugasRekursif(arr, l, m);
     mergeSortTugasRekursif(arr, m + 1, r);
     mergeTugas(arr, l, m, r);
 }
 
+// Tie-breaker menggunakan swapTugas: untuk skor identik, tenggat lebih dekat didahulukan
+static void sortTugasWithTieBreak(Tugas* arr, int n) {
+    if (n <= 1) return;
+    mergeSortTugasRekursif(arr, 0, n - 1);
+    for (int pass = 0; pass < n - 1; pass++) {
+        bool swapped = false;
+        for (int i = 0; i < n - 1 - pass; i++) {
+            if (std::fabs(arr[i].priority_score - arr[i + 1].priority_score) < 1e-6 &&
+                arr[i].hours_left > arr[i + 1].hours_left) {
+                swapTugas(&arr[i], &arr[i + 1]);
+                swapped = true;
+            }
+        }
+        if (!swapped) break;
+    }
+}
+
 // ------------------------------------------------------------------
-// 4. Smart Materi Explorer (Levenshtein Rekursif + Binary Search Rekursif)
+// 4. Smart Materi Explorer (Levenshtein Rekursif + Binary Search Rekursif + Fuzzy Match Rekursif)
 // ------------------------------------------------------------------
 static int levenshteinMemo(const std::string& a, const std::string& b, int i, int j, int memo[32][32]) {
     if (i == 0) return j;
@@ -365,32 +465,55 @@ int binarySearchRekursif(const std::string* sortedArr, int l, int r, const std::
     return binarySearchRekursif(sortedArr, mid + 1, r, key);
 }
 
+// Fuzzy subsequence match rekursif (mis. "algflw" cocok "Algoritma Flowchart")
+bool fuzzyMatchRekursif(const char* pat, const char* txt) {
+    if (*pat == '\0') return true;
+    if (*txt == '\0') return false;
+    if (std::tolower((unsigned char)*pat) == std::tolower((unsigned char)*txt)) {
+        return fuzzyMatchRekursif(pat + 1, txt + 1);
+    }
+    return fuzzyMatchRekursif(pat, txt + 1);
+}
+
 // ------------------------------------------------------------------
 // 5. Simulasi "Aman Bolos / Izin" (Pointer baris Array 2D absen[N][16])
 // ------------------------------------------------------------------
 struct AbsenSimResult {
     int held;
+    int planned;
     int hadir;
     int sakit;
     int izin;
     int alpa;
-    int pct;
+    double pct;
     int max_alpha_left;
     bool safe;
 };
 
 AbsenSimResult simulasiAbsenRow(const char (*row)[MAX_PERTEMUAN], int planned, int min_pct, int add_h, int add_i, int add_a) {
+    int effMin = (min_pct > 0 && min_pct <= 100) ? min_pct : 75;
+    int basePlanned = (planned > 0) ? planned : MAX_PERTEMUAN;
+    add_h = std::max(0, add_h);
+    add_i = std::max(0, add_i);
+    add_a = std::max(0, add_a);
+
+    // Salin baris array 2D melalui pointer tanpa memutasi data asli
     char copyRow[MAX_PERTEMUAN];
-    for (int k = 0; k < MAX_PERTEMUAN; k++) copyRow[k] = (*row)[k]; // tidak memutasi data asli
+    for (int k = 0; k < MAX_PERTEMUAN; k++) copyRow[k] = (*row)[k];
 
-    int idx = 0;
-    while (idx < planned && idx < MAX_PERTEMUAN && copyRow[idx] != '-') idx++;
-    for (int k = 0; k < add_h && idx < planned && idx < MAX_PERTEMUAN; k++) copyRow[idx++] = 'h';
-    for (int k = 0; k < add_i && idx < planned && idx < MAX_PERTEMUAN; k++) copyRow[idx++] = 'i';
-    for (int k = 0; k < add_a && idx < planned && idx < MAX_PERTEMUAN; k++) copyRow[idx++] = 'a';
+    // Isi slot kosong ('-') terlebih dahulu, lalu catat overflow jika melebihi 16 slot
+    int remH = add_h, remI = add_i, remA = add_a;
+    for (int k = 0; k < MAX_PERTEMUAN; k++) {
+        if (copyRow[k] == '-') {
+            if (remH > 0)      { copyRow[k] = 'h'; remH--; }
+            else if (remI > 0) { copyRow[k] = 'i'; remI--; }
+            else if (remA > 0) { copyRow[k] = 'a'; remA--; }
+            else break;
+        }
+    }
 
-    AbsenSimResult r = {0, 0, 0, 0, 0, 100, 0, true};
-    for (int k = 0; k < planned && k < MAX_PERTEMUAN; k++) {
+    AbsenSimResult r = {0, basePlanned, 0, 0, 0, 0, 100.0, 0, true};
+    for (int k = 0; k < MAX_PERTEMUAN; k++) {
         switch (copyRow[k]) {
             case 'h': r.hadir++; r.held++; break;
             case 's': r.sakit++; r.held++; break;
@@ -399,11 +522,30 @@ AbsenSimResult simulasiAbsenRow(const char (*row)[MAX_PERTEMUAN], int planned, i
             default: break;
         }
     }
-    if (r.held > 0) {
-        r.pct = (int)std::round(100.0 * r.hadir / r.held);
-        int allowed = (r.hadir * 100) / (min_pct > 0 ? min_pct : 75) - r.held;
+    // Tambahkan skenario di luar 16 slot (mis. simulasi pada matkul yang sudah penuh)
+    r.hadir += remH;
+    r.izin  += remI;
+    r.alpa  += remA;
+    r.held  += (remH + remI + remA);
+    r.planned = std::max(basePlanned, r.held);
+
+    double rawPct = (r.held > 0) ? (100.0 * (double)r.hadir / (double)r.held) : 100.0;
+    r.pct = std::round(rawPct * 10.0) / 10.0;
+    // Perbandingan float langsung — tidak pernah membulatkan 84.6% menjadi safe=true untuk min_pct=85
+    r.safe = (r.held == 0) ? true : (rawPct + 1e-9 >= (double)effMin);
+
+    // Hitung sisa jatah alpa berbasis total pertemuan terencana (planned) bila held < planned
+    int missed = r.held - r.hadir; // sakit + izin + alpa
+    if (r.held < r.planned) {
+        int minHadirNeeded = (r.planned * effMin + 99) / 100; // ceil(planned * min_pct / 100)
+        int maxTotalMissed = r.planned - minHadirNeeded;
+        int remMeetings = r.planned - r.held;
+        r.max_alpha_left = std::max(0, std::min(remMeetings, maxTotalMissed - missed));
+    } else if (r.held > 0 && r.safe) {
+        int allowed = (r.hadir * 100) / effMin - r.held;
         r.max_alpha_left = std::max(0, allowed);
-        r.safe = (r.pct >= min_pct);
+    } else {
+        r.max_alpha_left = 0;
     }
     return r;
 }
@@ -431,18 +573,6 @@ static void dfsGraphRekursif(int u, int n, const double* adjFlat, bool* visited,
 }
 
 // ------------------------------------------------------------------
-// 8. Fuzzy Match Rekursif untuk Command Palette
-// ------------------------------------------------------------------
-bool fuzzyMatchRekursif(const char* pat, const char* txt) {
-    if (*pat == '\0') return true;
-    if (*txt == '\0') return false;
-    if (std::tolower((unsigned char)*pat) == std::tolower((unsigned char)*txt)) {
-        return fuzzyMatchRekursif(pat + 1, txt + 1);
-    }
-    return fuzzyMatchRekursif(pat, txt + 1);
-}
-
-// ------------------------------------------------------------------
 // Parser Input Sederhana (format TSV dari engine_bridge.py)
 // ------------------------------------------------------------------
 static std::vector<std::string> splitTab(const std::string& line) {
@@ -466,7 +596,7 @@ struct EngineState {
     double hist_points = 0.0;
     int hist_sks = 0;
     double target_ipk = 3.50;
-    bool classBusy[7][12] = {{false}};
+    bool classBusy[7][MAX_SLOTS] = {{false}};
 };
 
 static bool loadInputFile(const std::string& path, EngineState* st) {
@@ -474,6 +604,7 @@ static bool loadInputFile(const std::string& path, EngineState* st) {
     if (!in.is_open()) return false;
     std::string line;
     while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty()) continue;
         auto cols = splitTab(line);
         if (cols[0] == "PROFILE" && cols.size() >= 4) {
@@ -497,7 +628,19 @@ static bool loadInputFile(const std::string& path, EngineState* st) {
             c->komponen[1] = (cols.size() >= 11) ? std::atof(cols[10].c_str()) : 80.0;
             c->komponen[2] = (cols.size() >= 12) ? std::atof(cols[11].c_str()) : 75.0;
             c->komponen[3] = (cols.size() >= 13) ? std::atof(cols[12].c_str()) : 0.0;
-            c->bobot[0] = 10.0; c->bobot[1] = 25.0; c->bobot[2] = 30.0; c->bobot[3] = 35.0;
+            if (cols.size() >= 17) {
+                double bSum = 0.0;
+                for (int bi = 0; bi < 4; bi++) {
+                    double bv = std::atof(cols[13 + bi].c_str());
+                    c->bobot[bi] = (std::isnan(bv) || bv < 0.0) ? 0.0 : bv;
+                    bSum += c->bobot[bi];
+                }
+                if (bSum <= 1e-9) {
+                    c->bobot[0] = 10.0; c->bobot[1] = 25.0; c->bobot[2] = 30.0; c->bobot[3] = 35.0;
+                }
+            } else {
+                c->bobot[0] = 10.0; c->bobot[1] = 25.0; c->bobot[2] = 30.0; c->bobot[3] = 35.0;
+            }
         } else if (cols[0] == "TUGAS" && cols.size() >= 8 && st->n_tugas < MAX_TUGAS) {
             Tugas* t = &st->tugas[st->n_tugas++];
             t->id         = cols[1];
@@ -517,20 +660,296 @@ static bool loadInputFile(const std::string& path, EngineState* st) {
             m->judul       = cols[3];
             m->url         = cols[4];
             m->deskripsi   = cols[5];
-            m->course_idx  = 0;
-            m->meeting_idx = 0;
         } else if (cols[0] == "CLASS" && cols.size() >= 4) {
             int d = std::atoi(cols[1].c_str());
             int sh = std::atoi(cols[2].c_str());
             int eh = std::atoi(cols[3].c_str());
             if (d >= 0 && d < 7) {
-                for (int h = sh - 8; h < eh - 8; h++) {
-                    if (h >= 0 && h < 12) st->classBusy[d][h] = true;
+                for (int h = sh - START_HOUR; h < eh - START_HOUR; h++) {
+                    if (h >= 0 && h < MAX_SLOTS) st->classBusy[d][h] = true;
                 }
             }
         }
     }
     return true;
+}
+
+// ------------------------------------------------------------------
+// Helper Lookup Matkul Terurut menggunakan binarySearchRekursif
+// ------------------------------------------------------------------
+struct CourseKeyIndex {
+    std::string key;
+    int courseIdx;
+};
+
+static int findCourseByFieldBinarySearch(const EngineState* st, const std::string& rawQuery, int fieldMode) {
+    // fieldMode: 0=id, 1=kode (lowercase), 2=nama (lowercase)
+    if (!st || st->n_courses <= 0 || rawQuery.empty()) return -1;
+    std::string target = (fieldMode == 0) ? rawQuery : toLowerStr(trimStr(rawQuery));
+    std::vector<CourseKeyIndex> pairs;
+    pairs.reserve(st->n_courses);
+    for (int i = 0; i < st->n_courses; i++) {
+        std::string k;
+        if (fieldMode == 0)      k = st->courses[i].id;
+        else if (fieldMode == 1) k = toLowerStr(trimStr(st->courses[i].kode));
+        else                     k = toLowerStr(trimStr(st->courses[i].nama));
+        pairs.push_back({k, i});
+    }
+    std::sort(pairs.begin(), pairs.end(), [](const CourseKeyIndex& a, const CourseKeyIndex& b) {
+        if (a.key != b.key) return a.key < b.key;
+        return a.courseIdx < b.courseIdx;
+    });
+    std::vector<std::string> keys(pairs.size());
+    for (size_t i = 0; i < pairs.size(); i++) keys[i] = pairs[i].key;
+    int pos = binarySearchRekursif(keys.data(), 0, (int)keys.size() - 1, target);
+    return (pos >= 0) ? pairs[pos].courseIdx : -1;
+}
+
+// ------------------------------------------------------------------
+// Helper Smart Materi Search (dipakai bersama oleh mode JSON & CLI Menu 2)
+// ------------------------------------------------------------------
+struct SearchHit {
+    int dist;
+    int rank_score;
+    int idx;
+    std::string matched;
+    std::string match_type; // "exact", "typo", "fuzzy"
+};
+
+static std::vector<SearchHit> searchMateri(const EngineState* st, const std::string& query) {
+    std::vector<SearchHit> searchHits;
+    std::string qLow = toLowerStr(trimStr(query));
+    if (!st || qLow.empty()) return searchHits;
+
+    // Pecah query menjadi token alfanumerik (mendukung query 1 kata maupun multi-kata)
+    std::vector<std::string> qTokens;
+    {
+        std::istringstream qss(qLow);
+        std::string qt;
+        while (qss >> qt) {
+            std::string clean = cleanAlnumToken(qt);
+            if (!clean.empty()) qTokens.push_back(clean);
+        }
+    }
+    if (qTokens.empty()) return searchHits;
+
+    int qLen = (int)qLow.size();
+    int singleMaxDist = (qLen <= 3) ? 0 : ((qLen <= 5) ? 1 : 2);
+
+    for (int i = 0; i < st->n_materi; i++) {
+        std::string hay = toLowerStr(
+            st->materi[i].judul + " " + st->materi[i].deskripsi + " " +
+            st->materi[i].course + " " + st->materi[i].pertemuan
+        );
+        if (hay.find(qLow) != std::string::npos) {
+            searchHits.push_back({0, 0, i, qLow, "exact"});
+            continue;
+        }
+
+        // Tokenisasi haystack sekali per materi
+        std::vector<std::string> hTokens;
+        {
+            std::istringstream iss(hay);
+            std::string rawTok;
+            while (iss >> rawTok) {
+                std::string tok = cleanAlnumToken(rawTok);
+                if (!tok.empty()) hTokens.push_back(tok);
+            }
+        }
+
+        bool matched = false;
+        if (qTokens.size() == 1 && singleMaxDist > 0) {
+            const std::string& qt = qTokens[0];
+            int bestDist = 99;
+            std::string bestTok;
+            for (const auto& tok : hTokens) {
+                if (std::abs((int)tok.size() - (int)qt.size()) > singleMaxDist) continue;
+                int d = levenshteinRekursif(qt, tok);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestTok = tok;
+                }
+            }
+            if (bestDist <= singleMaxDist) {
+                searchHits.push_back({bestDist, 10 + bestDist, i, bestTok, "typo"});
+                matched = true;
+            }
+        } else if (qTokens.size() > 1) {
+            // Pencarian multi-kata: setiap token query harus cocok (exact / Levenshtein / fuzzy subsequence)
+            int totalDist = 0;
+            int maxTokDist = 0;
+            bool allMatched = true;
+            bool usedFuzzy = false;
+            std::string matchedSummary;
+            std::string titleCourse = toLowerStr(st->materi[i].judul + " " + st->materi[i].course);
+
+            for (const auto& qt : qTokens) {
+                int tMax = ((int)qt.size() <= 3) ? 0 : (((int)qt.size() <= 5) ? 1 : 2);
+                int bestDist = 99;
+                std::string bestTok;
+                for (const auto& tok : hTokens) {
+                    if (tok.find(qt) != std::string::npos) {
+                        bestDist = 0;
+                        bestTok = tok;
+                        break;
+                    }
+                    if (tMax > 0 && std::abs((int)tok.size() - (int)qt.size()) <= tMax) {
+                        int d = levenshteinRekursif(qt, tok);
+                        if (d < bestDist) {
+                            bestDist = d;
+                            bestTok = tok;
+                        }
+                    }
+                }
+                if (bestDist <= tMax) {
+                    totalDist += bestDist;
+                    if (bestDist > maxTokDist) maxTokDist = bestDist;
+                } else if (qt.size() >= 4 && fuzzyMatchRekursif(qt.c_str(), titleCourse.c_str())) {
+                    // Fallback fuzzy subsequence per token untuk singkatan >= 4 huruf (mis. "algflw rekursif")
+                    usedFuzzy = true;
+                    totalDist += 3;
+                    bestTok = qt;
+                } else {
+                    allMatched = false;
+                    break;
+                }
+                if (!matchedSummary.empty()) matchedSummary += " ";
+                matchedSummary += bestTok;
+            }
+
+            if (allMatched) {
+                if (usedFuzzy) {
+                    searchHits.push_back({3, 100 + totalDist, i, matchedSummary, "fuzzy"});
+                } else if (totalDist == 0) {
+                    searchHits.push_back({0, 1, i, matchedSummary, "exact"});
+                } else {
+                    searchHits.push_back({std::min(2, std::max(maxTokDist, 1)), 10 + totalDist, i, matchedSummary, "typo"});
+                }
+                matched = true;
+            }
+        }
+
+        // Fallback subsequence fuzzy match rekursif untuk keseluruhan query >= 4 huruf (mis. "algflw")
+        if (!matched && qLen >= 4) {
+            std::string compactQ;
+            for (unsigned char ch : qLow) {
+                if (std::isalnum(ch)) compactQ.push_back((char)ch);
+            }
+            if (compactQ.size() >= 4) {
+                std::string titleCourse = toLowerStr(st->materi[i].judul + " " + st->materi[i].course);
+                if (fuzzyMatchRekursif(compactQ.c_str(), titleCourse.c_str())) {
+                    searchHits.push_back({3, 120, i, compactQ, "fuzzy"});
+                }
+            }
+        }
+    }
+
+    std::sort(searchHits.begin(), searchHits.end(), [](const SearchHit& a, const SearchHit& b) {
+        if (a.rank_score != b.rank_score) return a.rank_score < b.rank_score;
+        return a.idx < b.idx;
+    });
+    return searchHits;
+}
+
+// ------------------------------------------------------------------
+// Helper Study Scheduler Anti-Bentrok & Beban 2D (dipakai JSON & CLI Menu 3)
+// ------------------------------------------------------------------
+static void buildWeeklyLoad2D(const EngineState* st, int beban2d[7][3]) {
+    for (int d = 0; d < 7; d++)
+        for (int s = 0; s < 3; s++)
+            beban2d[d][s] = 0;
+    for (int i = 0; i < st->n_tugas; i++) {
+        if (!st->tugas[i].done) {
+            int day = (int)std::max(0.0, std::min(6.0, st->tugas[i].hours_left / 24.0));
+            int slot = i % 3; // 0=Pagi, 1=Siang, 2=Malam
+            beban2d[day][slot]++;
+        }
+    }
+}
+
+static void buildStudySchedule(const EngineState* st, const char absen[MAX_MATKUL][MAX_PERTEMUAN], std::string jadwal[7][MAX_SLOTS]) {
+    for (int d = 0; d < 7; d++)
+        for (int h = 0; h < MAX_SLOTS; h++)
+            jadwal[d][h].clear();
+
+    std::vector<int> courseOrder;
+    for (int i = 0; i < st->n_courses; i++) courseOrder.push_back(i);
+    std::sort(courseOrder.begin(), courseOrder.end(), [&](int a, int b) {
+        AbsenSimResult ra = simulasiAbsenRow(&absen[a], st->courses[a].planned, st->courses[a].min_pct, 0, 0, 0);
+        AbsenSimResult rb = simulasiAbsenRow(&absen[b], st->courses[b].planned, st->courses[b].min_pct, 0, 0, 0);
+        return ra.max_alpha_left < rb.max_alpha_left;
+    });
+
+    const int totalSlots = 7 * MAX_SLOTS;
+    int slotIdx = 0;
+    for (int idx : courseOrder) {
+        bool placed = false;
+        for (int tries = 0; tries < totalSlots; tries++) {
+            int pos = (slotIdx * 3 + tries) % totalSlots;
+            int d = (pos / MAX_SLOTS) % 7;
+            int h = pos % MAX_SLOTS;
+            if (!st->classBusy[d][h] && jadwal[d][h].empty()) {
+                jadwal[d][h] = st->courses[idx].nama;
+                placed = true;
+                break;
+            }
+        }
+        // Fallback hanya jika seluruh 91 slot benar-benar penuh/sibuk
+        if (!placed) {
+            for (int tries = 0; tries < totalSlots; tries++) {
+                int d = (tries / MAX_SLOTS) % 7;
+                int h = tries % MAX_SLOTS;
+                if (jadwal[d][h].empty()) {
+                    jadwal[d][h] = st->courses[idx].nama;
+                    break;
+                }
+            }
+        }
+        slotIdx++;
+    }
+}
+
+// ------------------------------------------------------------------
+// Mode What-If Tunggal (--whatif <tsv> <course_id> <add_h> <add_i> <add_a>)
+// ------------------------------------------------------------------
+static int runWhatIfJson(EngineState* st, const std::string& courseKey, int add_h, int add_i, int add_a) {
+    char absen[MAX_MATKUL][MAX_PERTEMUAN];
+    for (int i = 0; i < st->n_courses; i++) {
+        for (int p = 0; p < MAX_PERTEMUAN; p++) {
+            absen[i][p] = st->courses[i].meetings[p];
+        }
+    }
+
+    int idx = findCourseByFieldBinarySearch(st, courseKey, 0); // cari by id via binarySearchRekursif
+    if (idx < 0) idx = findCourseByFieldBinarySearch(st, courseKey, 1); // fallback by kode
+    if (idx < 0) idx = findCourseByFieldBinarySearch(st, courseKey, 2); // fallback by nama
+    if (idx < 0) {
+        std::cerr << "Error: mata kuliah '" << courseKey << "' tidak ditemukan.\n";
+        std::cout << "{\"ok\":false,\"error\":\"Mata kuliah tidak ditemukan\"}\n";
+        return 1;
+    }
+
+    AbsenSimResult r = simulasiAbsenRow(
+        &absen[idx], st->courses[idx].planned, st->courses[idx].min_pct,
+        add_h, add_i, add_a
+    );
+    std::cout << "{"
+              << "\"ok\":true"
+              << ",\"id\":\"" << jsonEscape(st->courses[idx].id) << "\""
+              << ",\"nama\":\"" << jsonEscape(st->courses[idx].nama) << "\""
+              << ",\"hadir\":" << r.hadir
+              << ",\"sakit\":" << r.sakit
+              << ",\"izin\":" << r.izin
+              << ",\"alpa\":" << r.alpa
+              << ",\"held\":" << r.held
+              << ",\"planned\":" << r.planned
+              << ",\"pct\":" << std::fixed << std::setprecision(1) << r.pct
+              << ",\"min_pct\":" << st->courses[idx].min_pct
+              << ",\"safe\":" << (r.safe ? "true" : "false")
+              << ",\"max_alpha_left\":" << r.max_alpha_left
+              << ",\"engine\":\"C++17\""
+              << "}\n";
+    return 0;
 }
 
 // ------------------------------------------------------------------
@@ -556,93 +975,63 @@ static void runFullJson(EngineState* st, const std::string& query) {
         cariKombinasiRekursif(
             st->courses, st->n_courses, 0, skenario,
             st->hist_points, st->hist_sks, st->target_ipk,
-            curGrades, 0.0, 0, 0, combos, 40
+            curGrades, 0.0, 0, 0, combos, 400
         );
         std::sort(combos.begin(), combos.end(), [](const ComboResult& a, const ComboResult& b) {
-            return a.effort < b.effort;
+            if (a.effort != b.effort) return a.effort < b.effort;
+            return a.ipk > b.ipk;
         });
         if (combos.size() > 6) combos.resize(6);
     }
 
-    // 2. Task Prioritizer (Merge Sort Rekursif + Pointer) + Beban 2D jadwal[7][3]
-    if (st->n_tugas > 1) {
-        mergeSortTugasRekursif(st->tugas, 0, st->n_tugas - 1);
-    }
+    // 2. Task Prioritizer (Merge Sort Rekursif + Pointer Swap) + Beban 2D beban2d[7][3]
+    sortTugasWithTieBreak(st->tugas, st->n_tugas);
     int beban2d[7][3] = {{0}};
-    for (int i = 0; i < st->n_tugas; i++) {
-        if (!st->tugas[i].done) {
-            int day = (int)std::max(0.0, std::min(6.0, st->tugas[i].hours_left / 24.0));
-            int slot = i % 3;
-            beban2d[day][slot]++;
-        }
-    }
+    buildWeeklyLoad2D(st, beban2d);
 
-    // 3. Smart Study & Attendance Scheduler (Array 2D jadwal[7][12])
-    std::string jadwal[7][12];
-    for (int d = 0; d < 7; d++)
-        for (int h = 0; h < 12; h++)
-            jadwal[d][h] = "";
+    // 3. Smart Study & Attendance Scheduler (Array 2D jadwal[7][MAX_SLOTS], mulai 07:00)
+    std::string jadwal[7][MAX_SLOTS];
+    buildStudySchedule(st, absen, jadwal);
 
-    // Urutkan matkul berdasarkan kedekatan batas absen
-    std::vector<int> courseOrder;
-    for (int i = 0; i < st->n_courses; i++) courseOrder.push_back(i);
-    std::sort(courseOrder.begin(), courseOrder.end(), [&](int a, int b) {
-        AbsenSimResult ra = simulasiAbsenRow(&absen[a], st->courses[a].planned, st->courses[a].min_pct, 0, 0, 0);
-        AbsenSimResult rb = simulasiAbsenRow(&absen[b], st->courses[b].planned, st->courses[b].min_pct, 0, 0, 0);
-        return ra.max_alpha_left < rb.max_alpha_left;
-    });
-    int slotIdx = 0;
-    for (int idx : courseOrder) {
-        bool placed = false;
-        for (int tries = 0; tries < 84; tries++) {
-            int pos = (slotIdx * 2 + tries) % 84;
-            int d = (pos / 12) % 7;
-            int h = pos % 12;
-            if (!st->classBusy[d][h] && jadwal[d][h].empty()) {
-                jadwal[d][h] = st->courses[idx].nama;
-                placed = true;
-                break;
-            }
-        }
-        if (!placed) {
-            int d = slotIdx % 7;
-            int h = (slotIdx * 2) % 12;
-            if (jadwal[d][h].empty()) jadwal[d][h] = st->courses[idx].nama;
-        }
-        slotIdx++;
-    }
-
-    // 4. Hell-Week Radar (Array 2D minggu[16][MAX_MATKUL])
+    // 4. Hell-Week Radar (Array 2D minggu[16][MAX_MATKUL], pakai binarySearchRekursif & skip done)
     int minggu[16][MAX_MATKUL] = {{0}};
+    int weekUnmapped[16] = {0};
     for (int i = 0; i < st->n_tugas; i++) {
+        if (st->tugas[i].done) continue;
         int w = std::max(0, std::min(15, st->tugas[i].week_idx));
-        int ci = 0;
-        for (int c = 0; c < st->n_courses; c++) {
-            if (st->courses[c].nama == st->tugas[i].course) { ci = c; break; }
+        int ci = findCourseByFieldBinarySearch(st, st->tugas[i].course, 2);
+        if (ci >= 0 && ci < MAX_MATKUL) {
+            minggu[w][ci]++;
+        } else {
+            weekUnmapped[w]++;
         }
-        minggu[w][ci]++;
     }
 
-    // 5. Doomsday Simulator (Monte Carlo 10.000 iterasi)
+    // 5. Doomsday Simulator (Monte Carlo 10.000 iterasi — precompute absensi di luar loop!)
     std::srand(42);
+    std::vector<AbsenSimResult> baseAbsen(st->n_courses);
+    for (int c = 0; c < st->n_courses; c++) {
+        baseAbsen[c] = simulasiAbsenRow(&absen[c], st->courses[c].planned, st->courses[c].min_pct, 0, 0, 0);
+    }
     std::vector<DoomsdayCourse> doom;
     int allPassCount = 0;
     static int simMatrix[MAX_SIM][MAX_MATKUL];
     for (int s = 0; s < MAX_SIM; s++) {
         bool allOk = true;
         for (int c = 0; c < st->n_courses; c++) {
-            AbsenSimResult ar = simulasiAbsenRow(&absen[c], st->courses[c].planned, st->courses[c].min_pct, 0, 0, 0);
-            int rem = std::max(0, st->courses[c].planned - ar.held);
+            const AbsenSimResult& ar = baseAbsen[c];
+            int effPlanned = ar.planned;
+            int rem = std::max(0, effPlanned - ar.held);
             int extraH = 0;
             double pAttend = (ar.held > 0) ? (double)ar.hadir / ar.held : 0.85;
             pAttend = std::max(0.55, std::min(0.98, pAttend));
             for (int r = 0; r < rem; r++) {
                 if (((double)std::rand() / RAND_MAX) < pAttend) extraH++;
             }
-            int finalPct = (st->courses[c].planned > 0)
-                ? (int)std::round(100.0 * (ar.hadir + extraH) / st->courses[c].planned)
-                : 100;
-            bool pass = (finalPct >= st->courses[c].min_pct);
+            double finalRawPct = (effPlanned > 0)
+                ? (100.0 * (ar.hadir + extraH) / (double)effPlanned)
+                : 100.0;
+            bool pass = (finalRawPct + 1e-9 >= (double)st->courses[c].min_pct);
             simMatrix[s][c] = pass ? 1 : 0;
             if (!pass) allOk = false;
         }
@@ -658,31 +1047,37 @@ static void runFullJson(EngineState* st, const std::string& query) {
         doom.push_back(dc);
     }
 
-    // 6. Knowledge Graph (Adjacency Matrix 2D + DFS Rekursif + Force-Directed Physics)
+    // 6. Knowledge Graph (Adjacency Matrix 2D simetris + DFS Rekursif + Force-Directed Physics)
     static double adj[MAX_MATERI][MAX_MATERI];
     int nm = std::min(st->n_materi, MAX_MATERI);
     std::vector<std::vector<std::string>> tokens(nm);
     for (int i = 0; i < nm; i++) {
-        std::istringstream iss(toLowerStr(st->materi[i].judul + " " + st->materi[i].course));
-        std::string w;
-        while (iss >> w) {
+        std::istringstream iss(st->materi[i].judul + " " + st->materi[i].course);
+        std::string raw;
+        while (iss >> raw) {
+            std::string w = cleanAlnumToken(raw);
             if (w.size() >= 4 && w != "pertemuan" && w != "pengenalan" && w != "konsep" && w != "dasar") {
                 tokens[i].push_back(w);
             }
         }
+        std::sort(tokens[i].begin(), tokens[i].end());
+        tokens[i].erase(std::unique(tokens[i].begin(), tokens[i].end()), tokens[i].end());
     }
     for (int i = 0; i < nm; i++) {
-        for (int j = 0; j < nm; j++) {
-            if (i == j) { adj[i][j] = 0.0; continue; }
+        adj[i][i] = 0.0;
+        for (int j = i + 1; j < nm; j++) {
             int shared = 0;
-            for (const auto& tw : tokens[i]) {
-                for (const auto& sw : tokens[j]) {
-                    if (tw == sw) { shared++; break; }
-                }
+            size_t pi = 0, pj = 0;
+            while (pi < tokens[i].size() && pj < tokens[j].size()) {
+                if (tokens[i][pi] == tokens[j][pj]) { shared++; pi++; pj++; }
+                else if (tokens[i][pi] < tokens[j][pj]) pi++;
+                else pj++;
             }
             int denom = (int)std::max<size_t>(1, std::min(tokens[i].size(), tokens[j].size()));
-            double simScore = (double)shared / denom;
-            adj[i][j] = (shared >= 2 || simScore >= 0.35) ? std::min(1.0, simScore) : 0.0;
+            double simScore = (double)shared / (double)denom;
+            double weight = (shared >= 2 || simScore >= 0.35) ? std::min(1.0, simScore) : 0.0;
+            adj[i][j] = weight;
+            adj[j][i] = weight; // jamin simetris
         }
     }
     bool visited[MAX_MATERI] = {false};
@@ -725,59 +1120,16 @@ static void runFullJson(EngineState* st, const std::string& query) {
         }
     }
 
-    // 7. Smart Materi Search (Typo-tolerant adaptif + konteks)
-    struct SearchHit {
-        int dist;
-        int idx;
-        std::string matched;
-    };
-    std::string qLow = toLowerStr(trimStr(query));
-    std::vector<SearchHit> searchHits;
-    if (!qLow.empty()) {
-        int qLen = (int)qLow.size();
-        int maxDist = (qLen <= 3) ? 0 : ((qLen <= 5) ? 1 : 2);
-        for (int i = 0; i < st->n_materi; i++) {
-            std::string hay = toLowerStr(
-                st->materi[i].judul + " " + st->materi[i].deskripsi + " " +
-                st->materi[i].course + " " + st->materi[i].pertemuan
-            );
-            if (hay.find(qLow) != std::string::npos) {
-                searchHits.push_back({0, i, qLow});
-            } else if (maxDist > 0) {
-                std::istringstream iss(hay);
-                std::string rawTok;
-                int bestDist = 99;
-                std::string bestTok;
-                while (iss >> rawTok) {
-                    std::string tok;
-                    for (unsigned char ch : rawTok) {
-                        if (std::isalnum(ch)) tok.push_back((char)ch);
-                    }
-                    if (tok.empty()) continue;
-                    if (std::abs((int)tok.size() - qLen) > maxDist) continue;
-                    int d = levenshteinRekursif(qLow, tok);
-                    if (d < bestDist) {
-                        bestDist = d;
-                        bestTok = tok;
-                    }
-                }
-                if (bestDist <= maxDist) searchHits.push_back({bestDist, i, bestTok});
-            }
-        }
-        std::sort(searchHits.begin(), searchHits.end(), [](const SearchHit& a, const SearchHit& b) {
-            if (a.dist != b.dist) return a.dist < b.dist;
-            return a.idx < b.idx;
-        });
-    }
+    // 7. Smart Materi Search (exact + multi-word Levenshtein + fuzzyMatchRekursif)
+    std::vector<SearchHit> searchHits = searchMateri(st, query);
 
     // 8. UPI-Hub Wrapped Stats
     int totSks = 0, totHadir = 0, totHeld = 0, totAlpa = 0;
     for (int i = 0; i < st->n_courses; i++) {
         totSks += st->courses[i].sks;
-        AbsenSimResult ar = simulasiAbsenRow(&absen[i], st->courses[i].planned, st->courses[i].min_pct, 0, 0, 0);
-        totHadir += ar.hadir;
-        totHeld  += ar.held;
-        totAlpa  += ar.alpa;
+        totHadir += baseAbsen[i].hadir;
+        totHeld  += baseAbsen[i].held;
+        totAlpa  += baseAbsen[i].alpa;
     }
     double overallAttend = totHeld > 0 ? (100.0 * totHadir / totHeld) : 100.0;
     std::string persona = "Steady Scholar";
@@ -801,12 +1153,15 @@ static void runFullJson(EngineState* st, const std::string& query) {
 
     std::cout << "  \"grade_breakdown\": [\n";
     for (int i = 0; i < st->n_courses; i++) {
-        GradeBreakdownOut gb = hitungMinimalUAS(&st->courses[i], st->courses[i].komponen, st->courses[i].bobot);
+        GradeBreakdownOut gb = hitungBreakdownNilai(&st->courses[i]);
         std::cout << "    {\"nama\": \"" << jsonEscape(st->courses[i].nama) << "\""
                   << ", \"projected\": \"" << gb.projected_grade << "\""
                   << ", \"need_A\": " << std::fixed << std::setprecision(1) << gb.needed_uas_A
                   << ", \"need_AB\": " << gb.needed_uas_AB
-                  << ", \"need_B\": " << gb.needed_uas_B << "}"
+                  << ", \"need_B\": " << gb.needed_uas_B
+                  << ", \"need_BC\": " << gb.needed_uas_BC
+                  << ", \"need_C\": " << gb.needed_uas_C
+                  << ", \"bobot\": [" << gb.bobot[0] << "," << gb.bobot[1] << "," << gb.bobot[2] << "," << gb.bobot[3] << "]}"
                   << (i + 1 < st->n_courses ? "," : "") << "\n";
     }
     std::cout << "  ],\n";
@@ -822,15 +1177,28 @@ static void runFullJson(EngineState* st, const std::string& query) {
     }
     std::cout << "  ],\n";
 
+    std::cout << "  \"weekly_load_2d\": [\n";
+    for (int d = 0; d < 7; d++) {
+        int totDay = beban2d[d][0] + beban2d[d][1] + beban2d[d][2];
+        std::cout << "    {\"day_offset\": " << d
+                  << ", \"pagi\": " << beban2d[d][0]
+                  << ", \"siang\": " << beban2d[d][1]
+                  << ", \"malam\": " << beban2d[d][2]
+                  << ", \"total\": " << totDay << "}"
+                  << (d < 6 ? "," : "") << "\n";
+    }
+    std::cout << "  ],\n";
+
     std::cout << "  \"study_schedule\": [\n";
-    const char* days[7] = {"Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"};
     bool firstSched = true;
     for (int d = 0; d < 7; d++) {
-        for (int h = 0; h < 12; h++) {
+        for (int h = 0; h < MAX_SLOTS; h++) {
             if (!jadwal[d][h].empty()) {
                 if (!firstSched) std::cout << ",\n";
                 firstSched = false;
-                std::cout << "    {\"day\": \"" << days[d] << "\", \"slot\": \"" << (8 + h) << ":00\", \"course\": \"" << jsonEscape(jadwal[d][h]) << "\"}";
+                std::cout << "    {\"day\": \"" << DAY_NAMES[d] << "\", \"slot\": \""
+                          << (START_HOUR + h) << ":00\", \"course\": \""
+                          << jsonEscape(jadwal[d][h]) << "\"}";
             }
         }
     }
@@ -838,7 +1206,7 @@ static void runFullJson(EngineState* st, const std::string& query) {
 
     std::cout << "  \"hell_weeks\": [";
     for (int w = 0; w < 16; w++) {
-        int sumW = 0;
+        int sumW = weekUnmapped[w];
         for (int c = 0; c < st->n_courses; c++) sumW += minggu[w][c];
         std::cout << sumW << (w < 15 ? "," : "");
     }
@@ -855,11 +1223,14 @@ static void runFullJson(EngineState* st, const std::string& query) {
 
     std::cout << "  \"knowledge_graph\": {\"components\": " << compCount << ", \"nodes\": [\n";
     for (int i = 0; i < nm; i++) {
-        std::cout << "    {\"id\": " << i << ", \"label\": \"" << jsonEscape(st->materi[i].judul.substr(0, 48)) << "\""
+        std::cout << "    {\"id\": " << i
+                  << ", \"label\": \"" << jsonEscape(utf8Truncate(st->materi[i].judul, 48)) << "\""
                   << ", \"course\": \"" << jsonEscape(st->materi[i].course) << "\""
                   << ", \"url\": \"" << jsonEscape(st->materi[i].url) << "\""
                   << ", \"x\": " << std::fixed << std::setprecision(1) << nodes[i].x
-                  << ", \"y\": " << nodes[i].y << ", \"comp\": " << compIds[i] << "}"
+                  << ", \"y\": " << nodes[i].y
+                  << ", \"comp\": " << compIds[i]
+                  << ", \"degree\": " << nodes[i].degree << "}"
                   << (i + 1 < nm ? "," : "") << "\n";
     }
     std::cout << "  ], \"edges\": [\n";
@@ -869,7 +1240,8 @@ static void runFullJson(EngineState* st, const std::string& query) {
             if (adj[i][j] > 0.15) {
                 if (!firstEdge) std::cout << ",\n";
                 firstEdge = false;
-                std::cout << "    {\"a\": " << i << ", \"b\": " << j << ", \"w\": " << std::fixed << std::setprecision(2) << adj[i][j] << "}";
+                std::cout << "    {\"a\": " << i << ", \"b\": " << j << ", \"w\": "
+                          << std::fixed << std::setprecision(2) << adj[i][j] << "}";
             }
         }
     }
@@ -883,6 +1255,7 @@ static void runFullJson(EngineState* st, const std::string& query) {
                   << "\", \"judul\": \"" << jsonEscape(m.judul)
                   << "\", \"deskripsi\": \"" << jsonEscape(m.deskripsi)
                   << "\", \"matched\": \"" << jsonEscape(searchHits[i].matched)
+                  << "\", \"match_type\": \"" << searchHits[i].match_type
                   << "\", \"url\": \"" << jsonEscape(m.url)
                   << "\", \"dist\": " << searchHits[i].dist << "}"
                   << (i + 1 < searchHits.size() && i + 1 < 20 ? "," : "") << "\n";
@@ -901,79 +1274,421 @@ static void runFullJson(EngineState* st, const std::string& query) {
 }
 
 // ------------------------------------------------------------------
-// Mode CLI Interaktif (untuk Demo langsung ke Dosen Pemdas!)
+// Data Demo Akademis Bawaan (agar Demo CLI Tanpa Argumen Tidak Pernah Kosong)
+// ------------------------------------------------------------------
+static void loadDemoData(EngineState* st) {
+    st->hist_sks = 0;
+    st->hist_points = 0.0;
+    st->target_ipk = 3.50;
+    st->n_courses = 0;
+    st->n_tugas = 0;
+    st->n_materi = 0;
+
+    auto addCourse = [&](const std::string& id, const std::string& kode, const std::string& nama,
+                         int sks, int minPct, int planned, const std::string& mt,
+                         double k0, double k1, double k2, double k3) {
+        if (st->n_courses >= MAX_MATKUL) return;
+        Course* c = &st->courses[st->n_courses++];
+        c->id = id; c->kode = kode; c->nama = nama;
+        c->sks = sks; c->min_pct = minPct; c->planned = planned;
+        c->grade = "";
+        for (int i = 0; i < MAX_PERTEMUAN; i++) {
+            c->meetings[i] = (i < (int)mt.size() && mt[i] != '_') ? mt[i] : '-';
+        }
+        c->komponen[0] = k0; c->komponen[1] = k1; c->komponen[2] = k2; c->komponen[3] = k3;
+        c->bobot[0] = 10.0; c->bobot[1] = 25.0; c->bobot[2] = 30.0; c->bobot[3] = 35.0;
+    };
+
+    addCourse("demo_1", "TR200", "PEMROGRAMAN DASAR",              4, 75, 16, "hhhhhhhhhh______", 95, 88, 84, 0);
+    addCourse("demo_2", "TR102", "MATEMATIKA DISKRIT",             4, 75, 16, "hhhhhhhhhsa_____", 88, 82, 76, 0);
+    addCourse("demo_3", "TR101", "FISIKA",                         3, 75, 15, "hhhhhhhhhsaa___",  80, 78, 72, 0);
+    addCourse("demo_4", "PT400", "KETERAMPILAN BERBAHASA INGGRIS", 3, 75, 16, "hhhhhhhhhh______", 90, 84, 80, 0);
+    addCourse("demo_5", "KU100", "PENDIDIKAN AGAMA ISLAM",         2, 75, 16, "hhhhhhhhhh______", 92, 85, 80, 0);
+    addCourse("demo_6", "KU110", "PENDIDIKAN PANCASILA",           2, 75, 16, "hhhhhhhhh_______", 89, 83, 78, 0);
+    addCourse("demo_7", "KU106", "PENDIDIKAN BAHASA INDONESIA",    2, 75, 16, "hhhhhhhhh_______", 90, 84, 79, 0);
+
+    auto addTugas = [&](const std::string& id, const std::string& judul, const std::string& course,
+                        int sks, double hrs, int est, int done, int wk) {
+        if (st->n_tugas >= MAX_TUGAS) return;
+        Tugas* t = &st->tugas[st->n_tugas++];
+        t->id = id; t->judul = judul; t->course = course;
+        t->sks = sks; t->hours_left = hrs; t->est_hours = est; t->done = done; t->week_idx = wk;
+        double urg = (t->hours_left <= 0) ? 100.0 : std::max(1.0, 200.0 / (t->hours_left + 1.0));
+        t->priority_score = t->done ? 0.0 : (urg + t->sks * 4.0 + t->est_hours * 2.0);
+    };
+
+    addTugas("dt1", "Proyek UAS Core Engine C++",  "PEMROGRAMAN DASAR",              4, 18.0,  6, 0, 0);
+    addTugas("dt2", "Latihan Induksi & Graf",      "MATEMATIKA DISKRIT",             4, 48.0,  3, 0, 0);
+    addTugas("dt3", "Laporan Praktikum Mekanika",  "FISIKA",                         3, 96.0,  4, 0, 1);
+    addTugas("dt4", "Reading Comprehension Essay", "KETERAMPILAN BERBAHASA INGGRIS", 3, 120.0, 2, 0, 1);
+    addTugas("dt5", "Esai Kaidah PUEBI",           "PENDIDIKAN BAHASA INDONESIA",    2, 140.0, 2, 1, 1);
+
+    auto addMateri = [&](const std::string& course, const std::string& pert,
+                         const std::string& judul, const std::string& desk) {
+        if (st->n_materi >= MAX_MATERI) return;
+        Materi* m = &st->materi[st->n_materi++];
+        m->course = course; m->pertemuan = pert; m->judul = judul;
+        m->url = "https://spot.upi.edu/mhs"; m->deskripsi = desk;
+    };
+
+    addMateri("PEMROGRAMAN DASAR",              "Pertemuan 1",  "Algoritma & Flowchart Dasar",   "Pengantar algoritma, pseudocode, dan flowchart.");
+    addMateri("PEMROGRAMAN DASAR",              "Pertemuan 8",  "Fungsi Rekursif & Backtracking","Implementasi algoritma rekursif, merge sort, dan backtracking di C++.");
+    addMateri("PEMROGRAMAN DASAR",              "Pertemuan 10", "Pointer Struct & Array 2D",     "Manipulasi pointer memori dan matriks 2 dimensi.");
+    addMateri("MATEMATIKA DISKRIT",             "Pertemuan 6",  "Teori Graf & Pencarian DFS",    "Adjacency matrix, lintasan graf, dan depth-first search.");
+    addMateri("FISIKA",                         "Pertemuan 4",  "Kinematika & Dinamika Partikel","Hukum Newton dan simulasi gerak partikel.");
+    addMateri("KETERAMPILAN BERBAHASA INGGRIS", "Pertemuan 5",  "Academic Reading & Summarizing","Strategi memahami teks akademik dan parafrasa ilmiah.");
+    addMateri("PENDIDIKAN AGAMA ISLAM",         "Pertemuan 3",  "Etika Akademik & Integritas",   "Nilai etika mahasiswa dan kejujuran ilmiah.");
+    addMateri("PENDIDIKAN PANCASILA",           "Pertemuan 4",  "Pancasila sebagai Sistem Etika","Penerapan nilai Pancasila dalam kehidupan bermasyarakat.");
+
+    // Jadwal kuliah UPI contoh termasuk jam 07:00 (slot 0)
+    st->classBusy[0][0] = true; st->classBusy[0][1] = true; st->classBusy[0][2] = true; // Senin 07:00-10:00 (Matdis)
+    st->classBusy[0][3] = true; st->classBusy[0][4] = true;                             // Senin 10:00-12:00 (Pancasila)
+    st->classBusy[3][2] = true; st->classBusy[3][3] = true; st->classBusy[3][4] = true; // Kamis 09:00-12:00 (Pemdas)
+}
+
+// ------------------------------------------------------------------
+// Helper Input Aman CLI (std::cin.clear + std::cin.ignore)
+// ------------------------------------------------------------------
+static void flushCinLine() {
+    std::cin.clear();
+    std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+}
+
+static bool readIntSafe(const std::string& prompt, int& outVal) {
+    while (true) {
+        std::cout << prompt;
+        if (std::cin >> outVal) {
+            flushCinLine();
+            return true;
+        }
+        if (std::cin.eof()) return false;
+        flushCinLine();
+        std::cout << "  [!] Input harus berupa bilangan bulat. Coba lagi.\n";
+    }
+}
+
+static bool readDoubleSafe(const std::string& prompt, double& outVal) {
+    while (true) {
+        std::cout << prompt;
+        std::string raw;
+        if (!std::getline(std::cin, raw)) return false;
+        raw = trimStr(raw);
+        if (raw.empty()) {
+            std::cout << "  [!] Input kosong. Masukkan angka (mis. 3.50).\n";
+            continue;
+        }
+        // Tolak koma desimal secara ramah atau konversi setelah memberitahu user?
+        // Ganti ',' menjadi '.' supaya input lokal "3,5" tidak merusak loop!
+        for (char& ch : raw) {
+            if (ch == ',') ch = '.';
+        }
+        std::istringstream iss(raw);
+        double v = 0.0;
+        char extra = '\0';
+        if ((iss >> v) && !(iss >> extra)) {
+            outVal = v;
+            return true;
+        }
+        std::cin.clear();
+        std::cout << "  [!] Input angka tidak valid ('" << raw << "'). Coba lagi.\n";
+    }
+}
+
+static void printCourseList(const EngineState* st) {
+    std::cout << "\n  No | Kode   | Mata Kuliah                      | SKS | Hadir/Held | Min\n";
+    std::cout << "  ---+--------+----------------------------------+-----+------------+-----\n";
+    char absen[MAX_MATKUL][MAX_PERTEMUAN];
+    for (int i = 0; i < st->n_courses; i++) {
+        for (int p = 0; p < MAX_PERTEMUAN; p++) absen[i][p] = st->courses[i].meetings[p];
+        AbsenSimResult ar = simulasiAbsenRow(&absen[i], st->courses[i].planned, st->courses[i].min_pct, 0, 0, 0);
+        std::cout << "  " << std::setw(2) << (i + 1) << " | "
+                  << std::left << std::setw(6) << st->courses[i].kode << " | "
+                  << std::setw(32) << utf8Truncate(st->courses[i].nama, 32) << " | "
+                  << std::right << std::setw(3) << st->courses[i].sks << " | "
+                  << std::setw(4) << ar.hadir << "/" << std::left << std::setw(5) << ar.held << " | "
+                  << std::right << st->courses[i].min_pct << "%\n";
+    }
+}
+
+static int pickCourseInteractive(const EngineState* st, const std::string& label) {
+    printCourseList(st);
+    std::cout << "\n" << label << " (masukkan nomor 1-" << st->n_courses << " atau KODE matkul, mis. TR200): ";
+    std::string raw;
+    if (!std::getline(std::cin, raw)) return -1;
+    raw = trimStr(raw);
+    if (raw.empty()) return -1;
+
+    // Cek jika semua digit -> pilih berdasarkan nomor urut
+    bool allDigits = true;
+    for (unsigned char ch : raw) {
+        if (!std::isdigit(ch)) { allDigits = false; break; }
+    }
+    if (allDigits) {
+        int num = std::atoi(raw.c_str());
+        if (num >= 1 && num <= st->n_courses) return num - 1;
+        std::cout << "  [!] Nomor di luar rentang 1.." << st->n_courses << ".\n";
+        return -1;
+    }
+
+    // Jika bukan angka -> cari kode matkul memakai binarySearchRekursif
+    int idx = findCourseByFieldBinarySearch(st, raw, 1);
+    if (idx < 0) idx = findCourseByFieldBinarySearch(st, raw, 0);
+    if (idx < 0) {
+        std::cout << "  [!] Kode matkul '" << raw << "' tidak ditemukan.\n";
+    } else {
+        std::cout << "  [BinarySearch] Ditemukan: " << st->courses[idx].kode
+                  << " - " << st->courses[idx].nama << "\n";
+    }
+    return idx;
+}
+
+// ------------------------------------------------------------------
+// Mode CLI Interaktif (Siap Demo Langsung ke Dosen Pemdas!)
 // ------------------------------------------------------------------
 static void runInteractiveCli(EngineState* st) {
-    int choice = 0;
+    if (st->n_courses == 0) {
+        loadDemoData(st);
+        std::cout << "[INFO] Tidak ada file TSV diberikan — memuat data demo akademis UPI bawaan ("
+                  << st->n_courses << " matkul, " << st->n_tugas << " tugas, "
+                  << st->n_materi << " materi).\n";
+    }
+
+    int choice = -1;
     do {
-        std::cout << "\n=== UPI-HUB C++ CORE ENGINE (PEMROGRAMAN DASAR) ===\n"
-                  << "1. GPA Target Optimizer (Backtracking Rekursif)\n"
-                  << "2. Smart Materi Explorer (Levenshtein Rekursif)\n"
-                  << "3. Doomsday Monte Carlo Simulator (10.000x)\n"
-                  << "4. Simulasi Aman Bolos (Pointer Baris Array 2D)\n"
-                  << "5. Kalkulator Minimal Nilai UAS (Pointer + Switch)\n"
-                  << "0. Keluar\nPilih menu: ";
-        if (!(std::cin >> choice)) break;
-        std::cin.ignore();
+        std::cout << "\n=============================================================\n"
+                  << "  UPI-HUB C++17 CORE ENGINE — PEMROGRAMAN DASAR (TR200)\n"
+                  << "  Data aktif: " << st->n_courses << " matkul | "
+                  << st->n_tugas << " tugas | " << st->n_materi << " materi\n"
+                  << "=============================================================\n"
+                  << "  1. Optimizer Target IPK (Backtracking Rekursif)\n"
+                  << "  2. Cari Materi Toleran Typo & Fuzzy (Levenshtein + Fuzzy Rekursif)\n"
+                  << "  3. Prioritas Tugas, Beban 2D & Jadwal Belajar (MergeSort + Swap)\n"
+                  << "  4. Simulasi Absen What-If (Pointer Baris Array 2D + BinarySearch)\n"
+                  << "  5. Kalkulator Minimal Nilai UAS (Struct Pointer + Switch-Case)\n"
+                  << "  0. Keluar\n"
+                  << "-------------------------------------------------------------\n";
+        if (!readIntSafe("Pilih menu [0-5]: ", choice)) break;
 
         switch (choice) {
             case 1: {
                 double target = st->target_ipk;
-                std::cout << "Target IPK (contoh 3.50): ";
-                std::cin >> target;
+                if (!readDoubleSafe("Target IPK (contoh 3.50): ", target)) { choice = 0; break; }
                 double skenario[MAX_MATKUL][7];
                 for (int i = 0; i < st->n_courses; i++)
                     for (int g = 0; g < 7; g++)
                         skenario[i][g] = gradeIndexToPoints(g) * st->courses[i].sks;
                 int cg[MAX_MATKUL] = {0};
                 std::vector<ComboResult> res;
-                cariKombinasiRekursif(st->courses, st->n_courses, 0, skenario, st->hist_points, st->hist_sks, target, cg, 0, 0, 0, res, 5);
-                std::cout << "Ditemukan " << res.size() << " skenario:\n";
-                for (const auto& r : res) {
-                    std::cout << " - IPK " << r.ipk << " : ";
-                    for (int i = 0; i < st->n_courses; i++) std::cout << GRADE_NAMES[r.grades[i]] << " ";
-                    std::cout << "\n";
+                cariKombinasiRekursif(
+                    st->courses, st->n_courses, 0, skenario,
+                    st->hist_points, st->hist_sks, target, cg, 0.0, 0, 0, res, 400
+                );
+                std::sort(res.begin(), res.end(), [](const ComboResult& a, const ComboResult& b) {
+                    if (a.effort != b.effort) return a.effort < b.effort;
+                    return a.ipk > b.ipk;
+                });
+                if (res.size() > 5) res.resize(5);
+
+                if (res.empty()) {
+                    std::cout << "\n  [!] Tidak ada kombinasi nilai yang mencapai IPK "
+                              << std::fixed << std::setprecision(2) << target << ".\n";
+                } else {
+                    std::cout << "\n  Top " << res.size() << " Skenario Target IPK >= "
+                              << std::fixed << std::setprecision(2) << target
+                              << " (diurutkan dari effort paling ringan):\n";
+                    for (size_t s = 0; s < res.size(); s++) {
+                        std::cout << "\n  Skenario #" << (s + 1)
+                                  << " | IPK Proyeksi: " << std::fixed << std::setprecision(2) << res[s].ipk
+                                  << " | Effort: " << res[s].effort << "\n";
+                        for (int i = 0; i < st->n_courses; i++) {
+                            std::cout << "    - " << std::left << std::setw(32)
+                                      << utf8Truncate(st->courses[i].nama, 32)
+                                      << " (" << st->courses[i].sks << " SKS) -> "
+                                      << GRADE_NAMES[res[s].grades[i]] << "\n";
+                        }
+                    }
                 }
                 break;
             }
             case 2: {
                 std::string q;
-                std::cout << "Kata kunci materi (boleh typo, misal 'algortima'): ";
-                std::getline(std::cin, q);
-                std::string ql = toLowerStr(trimStr(q));
-                for (int i = 0; i < st->n_materi; i++) {
-                    std::string h = toLowerStr(st->materi[i].judul);
-                    if (h.find(ql) != std::string::npos || levenshteinRekursif(ql, h.substr(0, ql.size())) <= 2) {
-                        std::cout << " * [" << st->materi[i].course << "] " << st->materi[i].judul << "\n";
+                std::cout << "Kata kunci materi (typo/singkatan didukung, mis. 'algortima' atau 'algflw'): ";
+                if (!std::getline(std::cin, q)) { choice = 0; break; }
+                auto hits = searchMateri(st, q);
+                if (hits.empty()) {
+                    std::cout << "  Tidak ada materi yang cocok untuk '" << trimStr(q) << "'.\n";
+                } else {
+                    std::cout << "\n  Ditemukan " << hits.size() << " materi (menampilkan maks. 15):\n";
+                    for (size_t i = 0; i < hits.size() && i < 15; i++) {
+                        const Materi& m = st->materi[hits[i].idx];
+                        std::cout << "  " << std::setw(2) << (i + 1) << ". [" << hits[i].match_type
+                                  << ", d=" << hits[i].dist << "] [" << m.course << " | " << m.pertemuan << "] "
+                                  << m.judul << "\n";
                     }
                 }
                 break;
             }
-            case 3:
-            case 4:
-            case 5:
-                runFullJson(st, "");
+            case 3: {
+                sortTugasWithTieBreak(st->tugas, st->n_tugas);
+                std::cout << "\n  === A. PRIORITAS TUGAS (Merge Sort Rekursif + swapTugas) ===\n";
+                if (st->n_tugas == 0) {
+                    std::cout << "  (Belum ada data tugas)\n";
+                } else {
+                    std::cout << "  No | Skor  | Status  | Sisa Jam | Mata Kuliah          | Judul Tugas\n";
+                    std::cout << "  ---+-------+---------+----------+----------------------+--------------------------\n";
+                    for (int i = 0; i < st->n_tugas; i++) {
+                        const Tugas& t = st->tugas[i];
+                        std::cout << "  " << std::right << std::setw(2) << (i + 1) << " | "
+                                  << std::setw(5) << std::fixed << std::setprecision(1) << t.priority_score << " | "
+                                  << std::left << std::setw(7) << (t.done ? "SELESAI" : "AKTIF") << " | "
+                                  << std::right << std::setw(7) << std::fixed << std::setprecision(1) << t.hours_left << "j | "
+                                  << std::left << std::setw(20) << utf8Truncate(t.course, 20) << " | "
+                                  << utf8Truncate(t.judul, 30) << "\n";
+                    }
+                }
+
+                int beban2d[7][3] = {{0}};
+                buildWeeklyLoad2D(st, beban2d);
+                std::cout << "\n  === B. MATRIKS BEBAN TUGAS 2D (beban2d[7][3]: Hari x Sesi) ===\n";
+                std::cout << "  Hari+ | Pagi | Siang | Malam | Total\n";
+                std::cout << "  ------+------+-------+-------+------\n";
+                for (int d = 0; d < 7; d++) {
+                    int tot = beban2d[d][0] + beban2d[d][1] + beban2d[d][2];
+                    std::cout << "   H+" << d << "  | "
+                              << std::right << std::setw(4) << beban2d[d][0] << " | "
+                              << std::setw(5) << beban2d[d][1] << " | "
+                              << std::setw(5) << beban2d[d][2] << " | "
+                              << std::setw(5) << tot << "\n";
+                }
+
+                char absen[MAX_MATKUL][MAX_PERTEMUAN];
+                for (int i = 0; i < st->n_courses; i++)
+                    for (int p = 0; p < MAX_PERTEMUAN; p++)
+                        absen[i][p] = st->courses[i].meetings[p];
+                std::string jadwal[7][MAX_SLOTS];
+                buildStudySchedule(st, absen, jadwal);
+                std::cout << "\n  === C. JADWAL BELAJAR ANTI-BENTROK (Slot mulai 07:00) ===\n";
+                std::cout << "  Hari   | Jam   | Mata Kuliah Prioritas\n";
+                std::cout << "  -------+-------+-----------------------------------\n";
+                for (int d = 0; d < 7; d++) {
+                    for (int h = 0; h < MAX_SLOTS; h++) {
+                        if (!jadwal[d][h].empty()) {
+                            std::cout << "  " << std::left << std::setw(6) << DAY_NAMES[d] << " | "
+                                      << std::right << std::setw(2) << (START_HOUR + h) << ":00 | "
+                                      << jadwal[d][h] << "\n";
+                        }
+                    }
+                }
                 break;
+            }
+            case 4: {
+                int idx = pickCourseInteractive(st, "Pilih matkul untuk simulasi absen");
+                if (idx < 0) break;
+                int addH = 0, addI = 0, addA = 0;
+                if (!readIntSafe("Tambahan Hadir (+H, >=0): ", addH)) { choice = 0; break; }
+                if (!readIntSafe("Tambahan Izin  (+I, >=0): ", addI)) { choice = 0; break; }
+                if (!readIntSafe("Tambahan Alpa  (+A, >=0): ", addA)) { choice = 0; break; }
+
+                char absen[MAX_MATKUL][MAX_PERTEMUAN];
+                for (int i = 0; i < st->n_courses; i++)
+                    for (int p = 0; p < MAX_PERTEMUAN; p++)
+                        absen[i][p] = st->courses[i].meetings[p];
+
+                AbsenSimResult r = simulasiAbsenRow(
+                    &absen[idx], st->courses[idx].planned, st->courses[idx].min_pct,
+                    addH, addI, addA
+                );
+                std::cout << "\n  === HASIL SIMULASI ABSEN WHAT-IF (simulasiAbsenRow) ===\n"
+                          << "  Mata Kuliah     : " << st->courses[idx].kode << " - " << st->courses[idx].nama << "\n"
+                          << "  Skenario        : +" << std::max(0, addH) << "H, +"
+                          << std::max(0, addI) << "I, +" << std::max(0, addA) << "A\n"
+                          << "  Rincian         : Hadir=" << r.hadir << " | Sakit=" << r.sakit
+                          << " | Izin=" << r.izin << " | Alpa=" << r.alpa << "\n"
+                          << "  Terlaksana      : " << r.held << " / " << r.planned << " pertemuan\n"
+                          << "  Persentase      : " << std::fixed << std::setprecision(1) << r.pct
+                          << "% (Batas min " << st->courses[idx].min_pct << "%)\n"
+                          << "  Status          : " << (r.safe ? "AMAN (Memenuhi syarat UAS)" : "BAHAYA (Di bawah batas minimum!)") << "\n"
+                          << "  Sisa Jatah Alpa : " << r.max_alpha_left << "x lagi\n";
+                break;
+            }
+            case 5: {
+                int idx = pickCourseInteractive(st, "Pilih matkul untuk kalkulator minimal UAS");
+                if (idx < 0) break;
+                Course tmp = st->courses[idx];
+                std::cout << "  (Default saat ini: Absen=" << tmp.komponen[0]
+                          << ", Tugas=" << tmp.komponen[1] << ", UTS=" << tmp.komponen[2] << ")\n";
+                if (!readDoubleSafe("Nilai Absen (0-100): ", tmp.komponen[0])) { choice = 0; break; }
+                if (!readDoubleSafe("Nilai Tugas (0-100): ", tmp.komponen[1])) { choice = 0; break; }
+                if (!readDoubleSafe("Nilai UTS   (0-100): ", tmp.komponen[2])) { choice = 0; break; }
+
+                const char* targets[5] = {"A", "AB", "B", "BC", "C"};
+                std::cout << "\n  === TARGET MINIMAL NILAI UAS (hitungMinimalUAS via Pointer) ===\n"
+                          << "  Mata Kuliah : " << tmp.kode << " - " << tmp.nama << "\n"
+                          << "  Bobot       : Absen " << tmp.bobot[0] << "% | Tugas " << tmp.bobot[1]
+                          << "% | UTS " << tmp.bobot[2] << "% | UAS " << tmp.bobot[3] << "%\n\n"
+                          << "  Target | Min Skor Akhir | Minimal Nilai UAS | Keterangan\n"
+                          << "  -------+----------------+-------------------+-------------------------\n";
+                for (int t = 0; t < 5; t++) {
+                    double minAkhir = gradeTargetMinScore(targets[t]);
+                    double need = hitungMinimalUAS(&tmp, minAkhir);
+                    std::string ket = (tmp.bobot[3] <= 1e-9 && need > 100.0) ? "Mustahil (bobot UAS 0%)"
+                                    : (need > 100.0) ? "Mustahil (>100)"
+                                    : (need <= 0.0)  ? "Sudah tercapai (<=0)"
+                                                     : "Dapat dicapai";
+                    std::cout << "  " << std::left << std::setw(6) << targets[t] << " | "
+                              << std::right << std::setw(14) << std::fixed << std::setprecision(1) << minAkhir << " | "
+                              << std::setw(17) << std::fixed << std::setprecision(1) << need << " | "
+                              << ket << "\n";
+                }
+                break;
+            }
             case 0:
-                std::cout << "Keluar.\n";
+                std::cout << "Keluar dari UPI-Hub C++ Core Engine.\n";
                 break;
             default:
-                std::cout << "Menu tidak dikenal.\n";
+                std::cout << "  [!] Menu tidak dikenal. Pilih 0 s.d. 5.\n";
         }
     } while (choice != 0);
 }
 
 int main(int argc, char** argv) {
-    EngineState st;
-    if (argc >= 3 && std::string(argv[1]) == "--json") {
-        loadInputFile(argv[2], &st);
+    auto st = std::make_unique<EngineState>();
+
+    if (argc >= 2 && std::string(argv[1]) == "--json") {
+        if (argc < 3) {
+            std::cerr << "Error: penggunaan: engine.exe --json <file.tsv> [query]\n";
+            return 1;
+        }
+        if (!loadInputFile(argv[2], st.get())) {
+            std::cerr << "Error: gagal membuka file input TSV: " << argv[2] << "\n";
+            return 1;
+        }
         std::string q = (argc >= 4) ? argv[3] : "";
-        runFullJson(&st, q);
+        runFullJson(st.get(), q);
         return 0;
     }
-    if (argc >= 2) {
-        loadInputFile(argv[1], &st);
+
+    if (argc >= 2 && std::string(argv[1]) == "--whatif") {
+        if (argc < 7) {
+            std::cerr << "Error: penggunaan: engine.exe --whatif <file.tsv> <course_id> <add_h> <add_i> <add_a>\n";
+            return 1;
+        }
+        if (!loadInputFile(argv[2], st.get())) {
+            std::cerr << "Error: gagal membuka file input TSV: " << argv[2] << "\n";
+            return 1;
+        }
+        int addH = std::max(0, std::atoi(argv[4]));
+        int addI = std::max(0, std::atoi(argv[5]));
+        int addA = std::max(0, std::atoi(argv[6]));
+        return runWhatIfJson(st.get(), argv[3], addH, addI, addA);
     }
-    runInteractiveCli(&st);
+
+    if (argc >= 2) {
+        if (!loadInputFile(argv[1], st.get())) {
+            std::cerr << "[PERINGATAN] Gagal membuka file TSV: " << argv[1]
+                      << " — beralih ke data demo bawaan.\n";
+        }
+    }
+    runInteractiveCli(st.get());
     return 0;
 }

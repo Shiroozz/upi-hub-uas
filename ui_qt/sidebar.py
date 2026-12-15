@@ -18,13 +18,51 @@ class NavRail(QWidget):
         ("settings", "Akun", 444, 18),
     ]
 
+    TOOLTIPS = {
+        "ui": "Dashboard Akademik",
+        "siak": "Portal SIAK UPI",
+        "spot": "Portal SPOT UPI",
+        "sync": "Sinkronisasi SPOT Sekarang",
+        "back": "Kembali di Portal",
+        "settings": "Pengaturan Akun SSO & Utilitas",
+    }
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedWidth(78)
+        self.setMinimumHeight(360)
         self.setMouseTracking(True)
         self.active_portal = "ui"
         self._hover_idx = -1
         self._down_idx = -1
+
+    def _compute_layout(self):
+        """Hitung posisi vertikal tombol adaptif agar tidak terpotong pada tinggi 420-720 px."""
+        h = max(360, self.height() or 600)
+        if h >= 510:
+            header_h = 58.0
+            divider_y = 274.0
+            items = [(key, label, float(cy), float(r)) for key, label, cy, r in self.BUTTONS]
+            return header_h, divider_y, items
+
+        header_h = max(44.0, min(56.0, h * 0.115))
+        top_pad = 12.0
+        bottom_pad = 12.0
+        group_gap = max(10.0, min(18.0, (h - header_h) * 0.035))
+        usable = max(240.0, h - header_h - top_pad - bottom_pad - group_gap)
+        slot_h = usable / len(self.BUTTONS)
+        r = max(13.0, min(18.0, (slot_h - 20.0) / 2.0))
+
+        items = []
+        y = header_h + top_pad + r
+        divider_y = header_h + top_pad + 3 * slot_h
+        for idx, (key, label, _, _) in enumerate(self.BUTTONS):
+            if idx == 3:
+                divider_y = y - r - (group_gap / 2.0) + (group_gap * 0.15)
+                y += group_gap
+            items.append((key, label, y, r))
+            y += slot_h
+        return header_h, divider_y, items
 
     def set_active_portal(self, key: str) -> None:
         if self.active_portal != key:
@@ -33,7 +71,8 @@ class NavRail(QWidget):
 
     def _hit_test(self, pos) -> int:
         cx = self.width() / 2.0
-        for idx, (_, _, cy, r) in enumerate(self.BUTTONS):
+        _, _, items = self._compute_layout()
+        for idx, (_, _, cy, r) in enumerate(items):
             dx = pos.x() - cx
             dy = pos.y() - cy
             if dx * dx + dy * dy <= (r + 5) * (r + 5):
@@ -45,6 +84,10 @@ class NavRail(QWidget):
         if hit != self._hover_idx:
             self._hover_idx = hit
             self.setCursor(Qt.PointingHandCursor if hit != -1 else Qt.ArrowCursor)
+            if hit != -1:
+                self.setToolTip(self.TOOLTIPS.get(self.BUTTONS[hit][0], ""))
+            else:
+                self.setToolTip("")
             self.update()
         super().mouseMoveEvent(event)
 
@@ -120,22 +163,26 @@ class NavRail(QWidget):
         w, h = self.width(), self.height()
         p.fillRect(0, 0, w, h, QColor("#FFFFFF"))
 
+        header_h, divider_y, items = self._compute_layout()
+
         # Header brand badge
-        p.fillRect(0, 0, w, 58, QColor(BRAND_DARK))
+        p.fillRect(QRectF(0, 0, w, header_h), QColor(BRAND_DARK))
+        badge_d = min(34.0, header_h - 14.0)
+        badge_y = (header_h - badge_d) / 2.0
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(255, 255, 255, 52))
-        p.drawEllipse(QRectF(22, 12, 34, 34))
+        p.drawEllipse(QRectF((w - badge_d) / 2.0, badge_y, badge_d, badge_d))
         p.setPen(QColor("#FFFFFF"))
         p.setFont(QFont("Segoe UI", 9, QFont.Bold))
-        p.drawText(QRectF(0, 12, w, 34), Qt.AlignCenter, "UPI")
+        p.drawText(QRectF(0, badge_y, w, badge_d), Qt.AlignCenter, "UPI")
 
         # Divider lines
         p.setPen(QPen(QColor(BORDER), 1.0))
-        p.drawLine(QPointF(16, 274), QPointF(w - 16, 274))
-        p.drawLine(QPointF(w - 1, 58), QPointF(w - 1, h))
+        p.drawLine(QPointF(16, divider_y), QPointF(w - 16, divider_y))
+        p.drawLine(QPointF(w - 1, header_h), QPointF(w - 1, h))
 
         cx = w / 2.0
-        for idx, (key, label, cy, r) in enumerate(self.BUTTONS):
+        for idx, (key, label, cy, r) in enumerate(items):
             is_active = key in ("ui", "siak", "spot", "settings") and self.active_portal == key
             is_pressed = idx == self._down_idx
             is_hover = idx == self._hover_idx

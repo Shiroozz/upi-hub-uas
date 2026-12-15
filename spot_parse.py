@@ -33,7 +33,8 @@ def text_of(node) -> str:
 
 def course_id(url: str):
     """ID matkul dari URL /mhs/dashboard/<id> (angka murni)."""
-    parts = url.strip().rstrip("/").split("/")
+    clean = (url or "").strip().split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    parts = clean.split("/")
     if not parts:
         return None
     last = parts[-1]
@@ -115,7 +116,7 @@ def topic_ids(html: str, cid: str):
         for href in re.findall(r'href="([^"]+)"', html):
             if prefix in href:
                 rest = href.split(prefix, 1)[1]
-                tid = rest.split("/")[0]
+                tid = rest.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].strip()
                 if tid and tid not in ids:
                     ids.append(tid)
         return ids
@@ -124,7 +125,7 @@ def topic_ids(html: str, cid: str):
         href = a.get("href") or ""
         if prefix in href:
             rest = href.split(prefix, 1)[1]
-            tid = rest.split("/")[0]
+            tid = rest.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].strip()
             if tid and tid not in ids:
                 ids.append(tid)
     return ids
@@ -144,7 +145,7 @@ def parse_deadline_ts(raw: str):
     if not s or s == "-":
         return None
     for fmt in ("%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M",
-                "%Y-%m-%d %H:%M:%S", "%Y-%m-%Y %H:%M".replace("%Y-%m-%Y", "%Y-%m-%d")):
+                "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
         try:
             dt = datetime.strptime(s, fmt)
             return dt.replace(tzinfo=WIB).timestamp()
@@ -169,11 +170,14 @@ def parse_deadline_ts(raw: str):
             day = int(toks[0])
             mon = MONTHS.get(toks[1][:3].lower())
             year = int(toks[2])
-            hour, minute = 23, 59
+            hour, minute, second = 23, 59, 0
             if len(toks) >= 4 and ":" in toks[3]:
-                h, m = toks[3].split(":")
-                hour, minute = int(h), int(m)
-            dt = datetime(year, mon, day, hour, minute)
+                parts = toks[3].split(":")
+                if len(parts) >= 2:
+                    hour, minute = int(parts[0]), int(parts[1])
+                    if len(parts) >= 3 and parts[2].isdigit():
+                        second = int(parts[2])
+            dt = datetime(year, mon, day, hour, minute, second)
             return dt.replace(tzinfo=WIB).timestamp()
         except (ValueError, TypeError, KeyError):
             return None
@@ -291,11 +295,11 @@ def parse_tugas_full(html: str):
                     pos = low.rfind("s/d")
                     if pos >= 0:
                         value = value[pos + 3:].strip()
-                    else:
+                    elif parse_deadline_ts(value) is None and ":" in value:
                         before, after = value.split(":", 1)
                         if not re.fullmatch(r"[\d\- ]*", before.strip()):
                             value = after.strip()
-                    tenggat = value
+                    tenggat = value.strip()
                     break
         if not tenggat:
             tenggat = "-"

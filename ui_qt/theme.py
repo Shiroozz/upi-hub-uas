@@ -95,7 +95,7 @@ def apply_app_theme(app: QApplication) -> None:
             border: 1px solid {BORDER};
             border-radius: 8px;
         }}
-        QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTimeEdit {{
+        QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTimeEdit, QDateTimeEdit {{
             background-color: {SURFACE};
             color: {TEXT};
             border: 1px solid {BORDER_STRONG};
@@ -103,7 +103,7 @@ def apply_app_theme(app: QApplication) -> None:
             padding: 6px 10px;
             selection-background-color: {HERO_BLUE};
         }}
-        QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QTimeEdit:focus {{
+        QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QTimeEdit:focus, QDateTimeEdit:focus {{
             border: 2px solid {HERO_BLUE};
         }}
         QPushButton {{

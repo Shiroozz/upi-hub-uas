@@ -22,24 +22,35 @@ python audit_engine.py
 run.bat
 ```
 
-> **Catatan:** Jika `audit_engine.py` dijalankan pada PC yang belum pernah sinkron SPOT (belum ada `%APPDATA%\upi-hub\data-2607775.json`), pastikan sudah login & klik **Sinkron SPOT** sekali atau jalankan `tests_py.py` terlebih dahulu.
+> **Catatan:** `audit_engine.py` sudah memiliki fixture data akademik bawaan otomatis sehingga dapat langsung dijalankan di komputer mana pun tanpa perlu sinkronisasi SPOT terlebih dahulu.
 
 ## 3. Peta File & Pembagian Modul
 | File | Bahasa | Tanggung Jawab |
 |---|---|---|
-| `engine.cpp` | C++17 | Core algorithms (Optimizer, Monte Carlo, Knowledge Graph, Levenshtein, Merge Sort, What-If, CLI) |
-| `app.py` | Python 3 | Entrypoint aplikasi desktop native PySide6, tray icon, shortcut `Ctrl+K`/`Alt+U`, orkestrasi UI |
+| `engine.cpp` | C++17 | Core algorithms (Optimizer, Monte Carlo, Knowledge Graph, Levenshtein multi-kata, Merge Sort, What-If, CLI) |
+| `app.py` | Python 3 | Entrypoint aplikasi desktop native PySide6, tray icon, named mutex upgrade, shortcut `Ctrl+K`/`Alt+U`, orkestrasi UI |
 | `ui_qt/` | Python 3 (PySide6) | Seluruh tampilan native (NavRail `QPainter`, 10 tab dashboard, Knowledge Graph Canvas, panel portal SIAK/SPOT) |
-| `portal_sync.py` | Python 3 | State machine sinkronisasi SPOT & impor jadwal SIAK |
+| `config.py` | Python 3 | Konstanta aplikasi (`APP_VERSION`, `DATA_DIR`, `DUMP_DIR`), resolver path PyInstaller, skala nilai KHS UPI |
+| `store.py` | Python 3 | Penyimpanan JSON per-user (`%APPDATA%\upi-hub`) thread-safe & generator state demo (`build_demo_state`) |
+| `scraper.py` | Python 3 | Penggabungan hasil scrape tugas, materi, dan penguncian absensi SPOT ke store + payload dashboard |
+| `portal_sync.py` | Python 3 | State machine sinkronisasi SPOT (termasuk partial merge & migrasi `default -> NIM`) serta impor jadwal SIAK |
 | `credentials.py` | Python 3 | Enkripsi kredensial Windows DPAPI (`CryptProtectData`) |
 | `engine_bridge.py` | Python 3 | Jembatan data JSON ↔ TSV untuk memanggil `engine.exe` & simulasi What-If |
 | `academics.py` | Python 3 | Kalkulasi IPS/IPK, proyeksi skenario, dan statistik absensi |
 | `spot_parse.py` | Python 3 | Parser struktur tugas, materi, dan monitoring absensi SPOT |
 | `siak_parse.py` | Python 3 | Parser jadwal kuliah & profil prodi dari portal SIAK |
-| `pdf_tools.py` | Python 3 | Konverter gambar/teks ke PDF lokal |
-| `docs/generate_reports.py` | Python 3 | Generator 3 dokumen PDF (`QPdfWriter`) di `docs/*.pdf` |
+| `pdf_tools.py` | Python 3 | Konverter gambar/teks ke PDF lokal (Helvetica/Courier/Times, 8–24 pt, A4/Letter/F4) |
+| `docs/generate_reports.py` | Python 3 | Generator 3 dokumen PDF panduan (`QPdfWriter`) di `docs/*.pdf` |
+| `tests_py.py` | Python 3 | Suite regression & integration test untuk parser, sync, PDF, store, dan widget PySide6 |
+| `audit_engine.py` | Python 3 | Suite audit otomatis 14 skenario untuk memverifikasi algoritma C++17 (`engine.exe`) |
 
-## 4. Alur Kerja Git (Agar Tidak Bentrok)
+## 4. Alur Build Rilis (PyInstaller + Inno Setup)
+Untuk membangun paket distribusi Windows (`UPI-Hub.exe` dan installer `UPI-Hub-Setup-<versi>.exe`):
+1. Kompilasi ulang core engine C++ (`build.bat`) dan pastikan `python tests_py.py` serta `python audit_engine.py` lulus 100%.
+2. Jalankan `build_release.bat` (membungkus aplikasi + `_internal\engine.exe` + 3 PDF resmi di `docs/` memakai **PyInstaller** ke folder `dist\UPI-Hub\`).
+3. Jalankan `build_installer.bat` (membuat installer `release-out\UPI-Hub-Setup-<versi>.exe` memakai **Inno Setup** `ISCC.exe`).
+
+## 5. Alur Kerja Git (Agar Tidak Bentrok)
 1. Selalu tarik update terbaru sebelum mulai ngoding:
    ```bat
    git pull origin main
@@ -52,9 +63,9 @@ run.bat
    - Jalankan `build.bat` (pastikan kompilasi `engine.exe` sukses tanpa error).
    - Jalankan `python tests_py.py` dan `python audit_engine.py`.
    - Pastikan tidak ada file pribadi/build artifact yang ikut ter-commit (`git status` tidak boleh menampilkan `*.exe`, `*.obj`, `qtweb-profile/`, atau data di `%APPDATA%`).
-4. Push branch lalu buat **Pull Request** di GitHub:
+4. Stage hanya file yang relevan lalu push branch dan buat **Pull Request** di GitHub:
    ```bat
-   git add .
+   git add <file1> <file2>
    git commit -m "feat: deskripsi singkat perubahan"
    git push -u origin fitur/nama-fitur
    ```

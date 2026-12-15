@@ -2,7 +2,7 @@
 import os
 import subprocess
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QObject, QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -22,16 +23,63 @@ from PySide6.QtWidgets import (
 
 import config
 import credentials
+import engine_bridge
 import pdf_tools
 import store
+from ui_qt.portal_panel import PortalPanel
 from ui_qt.theme import MUTED, SUCCESS, TEXT_SOFT
 from ui_qt.widgets import SectionCard
+
+
+class _PdfImageWorker(QObject):
+    finished = Signal(bool, str, int, str)
+
+    def __init__(self, paths: list, out_path: str, page_size: str, orientation: str, margin: str):
+        super().__init__()
+        self.paths = list(paths)
+        self.out_path = out_path
+        self.page_size = page_size
+        self.orientation = orientation
+        self.margin = margin
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:
+        try:
+            items = []
+            for p in self.paths[:50]:
+                if self._cancelled:
+                    return
+                with open(p, "rb") as f:
+                    items.append({"name": os.path.basename(p), "bytes": f.read()})
+            if self._cancelled:
+                return
+            pdf_bytes, pages = pdf_tools.images_to_pdf(
+                items,
+                page_size=self.page_size,
+                orientation=self.orientation,
+                margin=self.margin,
+            )
+            if self._cancelled:
+                return
+            with open(self.out_path, "wb") as f:
+                f.write(pdf_bytes)
+            if not self._cancelled:
+                self.finished.emit(True, self.out_path, pages, "")
+        except Exception as e:
+            if not self._cancelled:
+                self.finished.emit(False, self.out_path, 0, str(e))
 
 
 class PdfView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._image_paths = []
+        self._img_thread = None
+        self._img_worker = None
+        self._closing = False
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -72,24 +120,33 @@ class PdfView(QWidget):
 
         opt1 = QHBoxLayout()
         self.cb_img_size = QComboBox()
-        self.cb_img_size.addItems(["a4", "letter", "fit"])
+        self.cb_img_size.addItems(["a4", "f4", "letter", "fit"])
         self.cb_img_ori = QComboBox()
         self.cb_img_ori.addItems(["auto", "portrait", "landscape"])
         self.cb_img_margin = QComboBox()
         self.cb_img_margin.addItems(["small", "none", "medium"])
-        self.inp_img_out = QLineEdit("gambar-ke-pdf.pdf")
-        btn_make_img = QPushButton("Simpan PDF...")
-        btn_make_img.setObjectName("PrimaryBtn")
-        btn_make_img.clicked.connect(self._convert_images)
         opt1.addWidget(QLabel("Ukuran:"))
         opt1.addWidget(self.cb_img_size)
         opt1.addWidget(QLabel("Orientasi:"))
         opt1.addWidget(self.cb_img_ori)
         opt1.addWidget(QLabel("Margin:"))
         opt1.addWidget(self.cb_img_margin)
-        opt1.addWidget(self.inp_img_out, 1)
-        opt1.addWidget(btn_make_img)
+        opt1.addStretch()
         card1.main_layout.addLayout(opt1)
+
+        opt2 = QHBoxLayout()
+        self.inp_img_out = QLineEdit("gambar-ke-pdf.pdf")
+        self.btn_make_img = QPushButton("Simpan PDF...")
+        self.btn_make_img.setObjectName("PrimaryBtn")
+        self.btn_make_img.clicked.connect(self._convert_images)
+        opt2.addWidget(self.inp_img_out, 1)
+        opt2.addWidget(self.btn_make_img)
+        card1.main_layout.addLayout(opt2)
+
+        self.lbl_img_status = QLabel("")
+        self.lbl_img_status.setStyleSheet(f"font-size:12px;color:{MUTED};")
+        self.lbl_img_status.setVisible(False)
+        card1.main_layout.addWidget(self.lbl_img_status)
         il.addWidget(card1)
         il.addStretch()
         tabs.addTab(img_tab, "Gambar ke PDF")
@@ -110,7 +167,10 @@ class PdfView(QWidget):
         self.sp_txt_size.setRange(8, 24)
         self.sp_txt_size.setValue(11)
         self.sp_txt_size.setSuffix(" pt")
+        self.cb_txt_size = QComboBox()
+        self.cb_txt_size.addItems(["a4", "f4", "letter"])
         row_meta.addWidget(self.inp_txt_title, 1)
+        row_meta.addWidget(self.cb_txt_size)
         row_meta.addWidget(self.cb_txt_font)
         row_meta.addWidget(self.sp_txt_size)
         card2.main_layout.addLayout(row_meta)
@@ -165,6 +225,8 @@ class PdfView(QWidget):
         self.lst_images.clear()
 
     def _convert_images(self) -> None:
+        if self._img_thread is not None and self._img_thread.isRunning():
+            return
         if not self._image_paths:
             QMessageBox.information(self, "UPI-Hub", "Pilih minimal 1 gambar terlebih dahulu.")
             return
@@ -172,22 +234,62 @@ class PdfView(QWidget):
         out, _ = QFileDialog.getSaveFileName(self, "Simpan PDF", default_name, "PDF (*.pdf)")
         if not out:
             return
-        try:
-            items = []
-            for p in self._image_paths[:50]:
-                with open(p, "rb") as f:
-                    items.append({"name": os.path.basename(p), "bytes": f.read()})
-            pdf_bytes, pages = pdf_tools.images_to_pdf(
-                items,
-                page_size=self.cb_img_size.currentText(),
-                orientation=self.cb_img_ori.currentText(),
-                margin=self.cb_img_margin.currentText(),
-            )
-            with open(out, "wb") as f:
-                f.write(pdf_bytes)
+        self.btn_make_img.setEnabled(False)
+        self.btn_make_img.setText("Mengonversi...")
+        self.lbl_img_status.setText(f"Mengonversi {min(len(self._image_paths), 50)} gambar ke PDF...")
+        self.lbl_img_status.setStyleSheet(f"font-size:12px;color:{TEXT_SOFT};font-weight:600;")
+        self.lbl_img_status.setVisible(True)
+
+        thread = QThread(self)
+        worker = _PdfImageWorker(
+            self._image_paths,
+            out,
+            self.cb_img_size.currentText(),
+            self.cb_img_ori.currentText(),
+            self.cb_img_margin.currentText(),
+        )
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._on_images_converted)
+        worker.finished.connect(thread.quit)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self._on_img_thread_done)
+        self._img_thread = thread
+        self._img_worker = worker
+        thread.start()
+
+    def _on_img_thread_done(self) -> None:
+        self._img_thread = None
+        self._img_worker = None
+
+    def _on_images_converted(self, ok: bool, out: str, pages: int, err: str) -> None:
+        if self._closing:
+            return
+        self.btn_make_img.setEnabled(True)
+        self.btn_make_img.setText("Simpan PDF...")
+        if ok:
+            self.lbl_img_status.setText(f"Selesai: {pages} halaman tersimpan ke {os.path.basename(out)}")
+            self.lbl_img_status.setStyleSheet(f"font-size:12px;color:{SUCCESS};font-weight:600;")
             QMessageBox.information(self, "UPI-Hub", f"PDF berhasil disimpan ({pages} halaman):\n{out}")
-        except Exception as e:
-            QMessageBox.warning(self, "UPI-Hub", f"Gagal membuat PDF: {e}")
+        else:
+            self.lbl_img_status.setText(f"Gagal membuat PDF: {err}")
+            self.lbl_img_status.setStyleSheet("font-size:12px;color:#DC2626;font-weight:600;")
+            QMessageBox.warning(self, "UPI-Hub", f"Gagal membuat PDF: {err}")
+
+    def shutdown(self) -> None:
+        self._closing = True
+        worker = self._img_worker
+        thread = self._img_thread
+        if worker is not None:
+            worker.cancel()
+            try:
+                worker.finished.disconnect(self._on_images_converted)
+            except Exception:
+                pass
+        if thread is not None and thread.isRunning():
+            thread.quit()
+            thread.wait(2500)
 
     def _convert_text(self) -> None:
         txt = self.txt_body.toPlainText()
@@ -202,7 +304,7 @@ class PdfView(QWidget):
             pdf_bytes, pages = pdf_tools.text_to_pdf(
                 text=txt,
                 title=self.inp_txt_title.text().strip(),
-                page_size="a4",
+                page_size=self.cb_txt_size.currentText(),
                 margin="medium",
                 font=self.cb_txt_font.currentText(),
                 font_size=self.sp_txt_size.value(),
@@ -223,9 +325,17 @@ class SettingsView(QWidget):
         self.get_store = get_store
         self.save_store = save_store
 
-        lay = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        outer.addWidget(scroll)
+
+        host = QWidget()
+        lay = QVBoxLayout(host)
         lay.setContentsMargins(16, 16, 16, 16)
         lay.setSpacing(12)
+        scroll.setWidget(host)
 
         card = SectionCard(
             "Pengaturan Akun SSO UPI (DPAPI Terenkripsi)",
@@ -240,7 +350,7 @@ class SettingsView(QWidget):
         card.main_layout.addWidget(self.lbl_status)
 
         self.inp_nim = QLineEdit()
-        self.inp_nim.setPlaceholderText("NIM mahasiswa (misal 2607775)")
+        self.inp_nim.setPlaceholderText("NIM mahasiswa (misal 2400001)")
         self.inp_pass = QLineEdit()
         self.inp_pass.setPlaceholderText("Kata sandi SSO UPI (kosongkan jika hanya mengganti NIM)")
         self.inp_pass.setEchoMode(QLineEdit.Password)
@@ -328,9 +438,12 @@ class SettingsView(QWidget):
 
     def _clear_creds(self) -> None:
         credentials.clear_credentials()
+        PortalPanel.clear_session_cookies()
         self.inp_nim.clear()
         self.inp_pass.clear()
         self.refresh()
+        self.lbl_status.setText("Kredensial tersimpan & sesi login portal (cookie/cache) telah dibersihkan.")
+        self.lbl_status.setStyleSheet(f"font-size:12px;color:{SUCCESS};font-weight:600;")
         self.credentialsUpdated.emit()
 
     def _toggle_notify(self) -> None:
@@ -339,9 +452,21 @@ class SettingsView(QWidget):
         self.save_store(st)
 
     def _open_engine_cli(self) -> None:
-        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        exe = os.path.join(base, "engine.exe")
-        if os.path.isfile(exe):
-            subprocess.Popen(["cmd", "/c", "start", "", exe], cwd=base)
-        else:
+        exe = config.find_resource("engine.exe")
+        if not os.path.isfile(exe):
             QMessageBox.warning(self, "UPI-Hub", "engine.exe belum ditemukan. Jalankan build.bat terlebih dahulu.")
+            return
+        args = [exe]
+        exporter = getattr(engine_bridge, "export_tsv_for_cli", None)
+        if callable(exporter):
+            try:
+                tsv_path = exporter(self.get_store())
+                if tsv_path and os.path.isfile(tsv_path):
+                    args.append(tsv_path)
+            except Exception:
+                pass
+        subprocess.Popen(
+            args,
+            cwd=os.path.dirname(exe),
+            creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+        )

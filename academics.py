@@ -3,6 +3,8 @@
 Semua fungsi menerima/mengembalikan struktur data JSON-ready (dict/list),
 mudah diuji dan dipakai langsung oleh server.
 """
+import math
+
 import config
 
 
@@ -177,20 +179,33 @@ def attendance_summary(course: dict, min_pct: int = None) -> dict:
     # SIKAP: status yang menghitung kehadiran. Umumnya sakit/izin tetap dihitung
     # hadir secara administrasi di beberapa prodi; default UPI: hanya H yang penuh.
     present = counts["h"]
-    pct = round(100.0 * present / held) if held else None
-
-    # berapa alpa lagi sebelum di bawah batas, jika semua pertemuan berikutnya alpa
-    # pct_future = present / held_future >= min/100 -> max_alpha = floor(present*100/min - held)
-    max_alpha = None
-    if held and min_pct > 0:
-        allowed_total_missing = (present * 100) // min_pct - held
-        max_alpha = max(0, allowed_total_missing)
+    raw_pct = (100.0 * present / held) if held else None
+    pct = round(raw_pct) if raw_pct is not None else None
 
     # pertemuan tersisa dalam semester (asumsi 16 pertemuan total)
     planned = int(course.get("planned") or 16)
+    eff_planned = max(planned if planned > 0 else 16, held)
     remaining = max(0, planned - held)
 
-    danger = pct is not None and pct < min_pct
+    eff_min = int(min_pct) if (min_pct is not None and 0 < int(min_pct) <= 100) else config.DEFAULT_MIN_ATTENDANCE
+    # Perbandingan float langsung — selaras dengan engine.cpp (84.6% < 85% -> danger=True)
+    danger = (raw_pct is not None) and (raw_pct + 1e-9 < float(eff_min))
+
+    # Hitung sisa jatah alpa berbasis total pertemuan terencana (planned),
+    # selaras dengan simulasiAbsenRow() di engine.cpp & _whatif_python_fallback() di engine_bridge.py
+    max_alpha = None
+    if held and eff_min > 0:
+        missed = held - present
+        if held < eff_planned:
+            min_hadir_needed = math.ceil(eff_planned * eff_min / 100.0)
+            max_total_missed = eff_planned - min_hadir_needed
+            rem_meetings = eff_planned - held
+            max_alpha = max(0, min(rem_meetings, max_total_missed - missed))
+        elif not danger:
+            max_alpha = max(0, (present * 100) // eff_min - held)
+        else:
+            max_alpha = 0
+
     warn = (pct is not None and not danger
             and max_alpha is not None and remaining > 0
             and max_alpha <= max(1, remaining // 4))

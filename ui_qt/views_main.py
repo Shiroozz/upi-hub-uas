@@ -1,11 +1,15 @@
 """4 tab utama dashboard UPI-Hub (Tugas, Materi, Absensi dengan SPOT lock, Projector IPK)."""
-from PySide6.QtCore import Qt, QTimer, Signal
+import secrets
+
+from PySide6.QtCore import QDateTime, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QDateTimeEdit,
     QDoubleSpinBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -82,7 +86,52 @@ class TugasView(QWidget):
             b.clicked.connect(lambda _=False, k=key: self._set_filter(k))
             self.filter_btns[key] = b
             bar.addWidget(b)
+
+        self.btn_toggle_manual = QPushButton("+ Tugas Manual")
+        self.btn_toggle_manual.setObjectName("PrimaryBtn")
+        self.btn_toggle_manual.clicked.connect(self._toggle_manual_form)
+        bar.addWidget(self.btn_toggle_manual)
         lay.addLayout(bar)
+
+        # Form tambah tugas manual (collapsible)
+        self.manual_form = QFrame()
+        self.manual_form.setObjectName("Card")
+        self.manual_form.setVisible(False)
+        mf_lay = QVBoxLayout(self.manual_form)
+        mf_lay.setContentsMargins(12, 10, 12, 10)
+        mf_lay.setSpacing(8)
+
+        mf_r1 = QHBoxLayout()
+        self.inp_m_judul = QLineEdit()
+        self.inp_m_judul.setPlaceholderText("Judul tugas manual...")
+        self.cb_m_course = QComboBox()
+        self.cb_m_course.setMinimumWidth(180)
+        mf_r1.addWidget(self.inp_m_judul, 1)
+        mf_r1.addWidget(self.cb_m_course)
+        mf_lay.addLayout(mf_r1)
+
+        mf_r2 = QHBoxLayout()
+        mf_r2.addWidget(QLabel("Tenggat:"))
+        self.dt_m_deadline = QDateTimeEdit(QDateTime.currentDateTime().addDays(3))
+        self.dt_m_deadline.setCalendarPopup(True)
+        self.dt_m_deadline.setDisplayFormat("dd-MM-yyyy HH:mm")
+        self.sp_m_est = QSpinBox()
+        self.sp_m_est.setRange(1, 40)
+        self.sp_m_est.setValue(2)
+        self.sp_m_est.setPrefix("Est ")
+        self.sp_m_est.setSuffix(" jam")
+        btn_m_save = QPushButton("Simpan Tugas")
+        btn_m_save.setObjectName("PrimaryBtn")
+        btn_m_save.clicked.connect(self._add_manual_task)
+        btn_m_close = QPushButton("Tutup")
+        btn_m_close.clicked.connect(lambda: self.manual_form.setVisible(False))
+        mf_r2.addWidget(self.dt_m_deadline)
+        mf_r2.addWidget(self.sp_m_est)
+        mf_r2.addStretch()
+        mf_r2.addWidget(btn_m_close)
+        mf_r2.addWidget(btn_m_save)
+        mf_lay.addLayout(mf_r2)
+        lay.addWidget(self.manual_form)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -101,9 +150,69 @@ class TugasView(QWidget):
             b.style().polish(b)
         self.refresh()
 
+    def _toggle_manual_form(self) -> None:
+        show = not self.manual_form.isVisible()
+        self.manual_form.setVisible(show)
+        if show:
+            self.dt_m_deadline.setDateTime(QDateTime.currentDateTime().addDays(3))
+            self.inp_m_judul.setFocus()
+
+    def _add_manual_task(self) -> None:
+        judul = self.inp_m_judul.text().strip()
+        if not judul:
+            QMessageBox.information(self, "UPI-Hub", "Isi judul tugas terlebih dahulu.")
+            return
+        course_name = self.cb_m_course.currentText().strip() or "Umum"
+        dt = self.dt_m_deadline.dateTime()
+        st = self.get_store()
+        st.setdefault("tugas", []).append({
+            "id": f"man_{secrets.token_hex(4)}",
+            "judul": judul,
+            "course": course_name,
+            "pertemuan": "Manual",
+            "tenggat": dt.toString("dd-MM-yyyy HH:mm"),
+            "deadline_ts": int(dt.toSecsSinceEpoch()),
+            "est_hours": self.sp_m_est.value(),
+            "done": False,
+            "status": "belum",
+            "source": "manual",
+            "url": "",
+        })
+        self.inp_m_judul.clear()
+        self.manual_form.setVisible(False)
+        self.save_store(st)
+        self.dataChanged.emit()
+
+    def _delete_manual_task(self, tid: str) -> None:
+        if not tid:
+            return
+        st = self.get_store()
+        st["tugas"] = [
+            t for t in (st.get("tugas") or [])
+            if not (t.get("id") == tid and t.get("source") == "manual")
+        ]
+        self.save_store(st)
+        self.dataChanged.emit()
+
     def refresh(self) -> None:
         _clear_layout(self.list_lay)
         st = self.get_store()
+
+        cur_course = self.cb_m_course.currentText()
+        self.cb_m_course.blockSignals(True)
+        self.cb_m_course.clear()
+        self.cb_m_course.addItem("Umum")
+        seen_c = {"Umum"}
+        for c in st.get("courses") or []:
+            nm = (c.get("nama") or "").strip()
+            if nm and nm not in seen_c:
+                seen_c.add(nm)
+                self.cb_m_course.addItem(nm)
+        idx = self.cb_m_course.findText(cur_course)
+        if idx >= 0:
+            self.cb_m_course.setCurrentIndex(idx)
+        self.cb_m_course.blockSignals(False)
+
         tasks = academics.sort_tasks(st.get("tugas") or [])
         q = self.search_inp.text().strip().lower()
 
@@ -148,6 +257,11 @@ class TugasView(QWidget):
             row.addLayout(info, 1)
 
             row.addWidget(make_badge("Selesai" if done else "Aktif", "ok" if done else "blue"))
+            if t.get("source") == "manual":
+                row.addWidget(make_badge("Manual", "muted"))
+                btn_del = QPushButton("Hapus")
+                btn_del.clicked.connect(lambda _=False, tid=t.get("id"): self._delete_manual_task(tid))
+                row.addWidget(btn_del)
             if t.get("url"):
                 btn_spot = QPushButton("Buka di SPOT")
                 btn_spot.setObjectName("BlueBtn")
@@ -338,7 +452,6 @@ class AbsensiView(QWidget):
         if not nama:
             QMessageBox.information(self, "UPI-Hub", "Isi nama mata kuliah terlebih dahulu.")
             return
-        import secrets
 
         st = self.get_store()
         st.setdefault("courses", []).append({
@@ -405,8 +518,10 @@ class AbsensiView(QWidget):
             info.setStyleSheet(f"font-size:12px;color:{TEXT_SOFT};")
             cl.addWidget(info)
 
-            grid_row = QHBoxLayout()
-            grid_row.setSpacing(4)
+            grid_row = QGridLayout()
+            grid_row.setHorizontalSpacing(6)
+            grid_row.setVerticalSpacing(6)
+            cols_per_row = 8
             planned = max(16, int(c.get("planned") or 16))
             meetings = list(c.get("meetings") or [])
             spot_snap = list(c.get("spot_meetings") or [])
@@ -419,7 +534,7 @@ class AbsensiView(QWidget):
                 locked = spot_val in ("h", "s", "i", "a")
                 lbl = self.LABEL_MAP.get(val, "-")
                 btn = QPushButton(f"{idx+1}\n{lbl}" + (" 🔒" if locked else ""))
-                btn.setFixedSize(44, 42)
+                btn.setFixedSize(48, 42)
                 btn.setStyleSheet(
                     self.STYLE_MAP.get(val, self.STYLE_MAP[""])
                     + "border-radius:6px;font-size:10px;padding:2px;"
@@ -430,8 +545,8 @@ class AbsensiView(QWidget):
                 else:
                     btn.setToolTip("Klik untuk ubah status pertemuan (H / S / I / A / Kosong)")
                     btn.clicked.connect(lambda _=False, cid=c.get("id"), i=idx, cur=val: self._cycle_meeting(cid, i, cur))
-                grid_row.addWidget(btn)
-            grid_row.addStretch()
+                grid_row.addWidget(btn, idx // cols_per_row, idx % cols_per_row)
+            grid_row.setColumnStretch(cols_per_row, 1)
             cl.addLayout(grid_row)
             self.list_lay.addWidget(card)
 
@@ -488,6 +603,8 @@ class IpkView(QWidget):
         super().__init__(parent)
         self.get_store = get_store
         self.save_store = save_store
+        self._rem_sks_user_edited = False
+        self._course_row_ids: list[str] = []
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
@@ -519,12 +636,13 @@ class IpkView(QWidget):
         self.spin_target.setRange(0.0, 4.0)
         self.spin_target.setSingleStep(0.05)
         self.spin_target.setValue(3.50)
+        self.spin_target.valueChanged.connect(self._refresh_target_and_proj)
         t_row.addWidget(self.spin_target)
         t_row.addWidget(QLabel("Sisa SKS:"))
         self.spin_rem_sks = QSpinBox()
         self.spin_rem_sks.setRange(0, 144)
-        self.spin_rem_sks.setValue(20)
-        self.spin_rem_sks.valueChanged.connect(self._refresh_target_and_proj)
+        self.spin_rem_sks.setValue(0)
+        self.spin_rem_sks.valueChanged.connect(self._on_rem_sks_changed)
         t_row.addWidget(self.spin_rem_sks)
         t_row.addWidget(QLabel("Asumsi Nilai:"))
         self.cb_scenario = QComboBox()
@@ -556,7 +674,7 @@ class IpkView(QWidget):
         self.lay.addWidget(tbl_card)
 
         # History card
-        hist_card = SectionCard("Riwayat Semester Lampau")
+        hist_card = SectionCard("Riwayat Semester Lampau", "Masukkan SKS dan IPS semester lampau — total mutu dihitung otomatis.")
         h_form = QHBoxLayout()
         self.h_term = QLineEdit()
         self.h_term.setPlaceholderText("Semester (misal 2024/1)")
@@ -564,22 +682,37 @@ class IpkView(QWidget):
         self.h_sks.setRange(1, 30)
         self.h_sks.setValue(20)
         self.h_sks.setPrefix("SKS ")
-        self.h_pts = QDoubleSpinBox()
-        self.h_pts.setRange(0.0, 120.0)
-        self.h_pts.setValue(68.0)
-        self.h_pts.setPrefix("Mutu ")
+        self.h_sks.valueChanged.connect(self._update_hist_mutu_preview)
+        self.h_ips = QDoubleSpinBox()
+        self.h_ips.setRange(0.0, 4.0)
+        self.h_ips.setSingleStep(0.05)
+        self.h_ips.setDecimals(2)
+        self.h_ips.setValue(3.50)
+        self.h_ips.setPrefix("IPS ")
+        self.h_ips.valueChanged.connect(self._update_hist_mutu_preview)
+        self.lbl_h_mutu = QLabel("Mutu: 70.00")
+        self.lbl_h_mutu.setStyleSheet(f"font-size:12px;color:{TEXT_SOFT};font-weight:600;")
         btn_h_add = QPushButton("Tambah Riwayat")
         btn_h_add.setObjectName("BlueBtn")
         btn_h_add.clicked.connect(self._add_history)
         h_form.addWidget(self.h_term, 1)
         h_form.addWidget(self.h_sks)
-        h_form.addWidget(self.h_pts)
+        h_form.addWidget(self.h_ips)
+        h_form.addWidget(self.lbl_h_mutu)
         h_form.addWidget(btn_h_add)
         hist_card.main_layout.addLayout(h_form)
         self.hist_list_lay = QVBoxLayout()
         hist_card.main_layout.addLayout(self.hist_list_lay)
         self.lay.addWidget(hist_card)
         self.lay.addStretch()
+
+    def _on_rem_sks_changed(self) -> None:
+        self._rem_sks_user_edited = True
+        self._refresh_target_and_proj()
+
+    def _update_hist_mutu_preview(self) -> None:
+        mutu = round(self.h_sks.value() * self.h_ips.value(), 2)
+        self.lbl_h_mutu.setText(f"Mutu: {mutu:.2f}")
 
     def _save_target(self) -> None:
         st = self.get_store()
@@ -589,11 +722,15 @@ class IpkView(QWidget):
 
     def _add_history(self) -> None:
         term = self.h_term.text().strip() or "Semester Lampau"
+        sks = self.h_sks.value()
+        ips = round(self.h_ips.value(), 2)
+        points = round(sks * ips, 2)
         st = self.get_store()
         st.setdefault("profile", {}).setdefault("history", []).append({
             "term": term,
-            "sks": self.h_sks.value(),
-            "points": round(self.h_pts.value(), 2),
+            "sks": sks,
+            "ips": ips,
+            "points": points,
         })
         self.h_term.clear()
         self.save_store(st)
@@ -625,6 +762,22 @@ class IpkView(QWidget):
             base_msg = f"Butuh {need['needed_avg']} (>4.00) di {rem_sks} SKS tersisa."
         self.lbl_needed.setText(base_msg + proj_txt)
 
+    def _refresh_summary_cards(self, st: dict) -> None:
+        courses = st.get("courses") or []
+        hist = (st.get("profile") or {}).get("history") or []
+        gpa = academics.compute_gpa(courses, hist)
+        self.card_ips.set_data(f"{gpa['ips']:.2f}" if gpa["ips"] is not None else "-", f"{gpa['sks_sekarang_graded']}/{gpa['sks_sekarang_total']} SKS dinilai")
+        self.card_ipk.set_data(f"{gpa['ipk']:.2f}" if gpa["ipk"] is not None else "-", f"Mutu total: {gpa['total_poin']}")
+        self.card_sks.set_data(str(gpa["total_sks"]), f"Riwayat {gpa['sks_lalu']} + Aktif {gpa['sks_sekarang_graded']}")
+
+        ungraded_sks = max(0, gpa["sks_sekarang_total"] - gpa["sks_sekarang_graded"])
+        if not self._rem_sks_user_edited:
+            auto_rem = ungraded_sks if ungraded_sks > 0 else 20
+            self.spin_rem_sks.blockSignals(True)
+            self.spin_rem_sks.setValue(auto_rem)
+            self.spin_rem_sks.blockSignals(False)
+        self._refresh_target_and_proj()
+
     def refresh(self) -> None:
         st = self.get_store()
         courses = st.get("courses") or []
@@ -632,51 +785,82 @@ class IpkView(QWidget):
         hist = prof.get("history") or []
         target = float(prof.get("target_ipk") or 3.50)
 
-        self.spin_target.blockSignals(True)
-        self.spin_target.setValue(target)
-        self.spin_target.blockSignals(False)
+        if not self.spin_target.hasFocus():
+            self.spin_target.blockSignals(True)
+            self.spin_target.setValue(target)
+            self.spin_target.blockSignals(False)
 
-        gpa = academics.compute_gpa(courses, hist)
-        self.card_ips.set_data(f"{gpa['ips']:.2f}" if gpa["ips"] is not None else "-", f"{gpa['sks_sekarang_graded']}/{gpa['sks_sekarang_total']} SKS dinilai")
-        self.card_ipk.set_data(f"{gpa['ipk']:.2f}" if gpa["ipk"] is not None else "-", f"Mutu total: {gpa['total_poin']}")
-        self.card_sks.set_data(str(gpa["total_sks"]), f"Riwayat {gpa['sks_lalu']} + Aktif {gpa['sks_sekarang_graded']}")
+        self._refresh_summary_cards(st)
 
-        ungraded_sks = max(0, gpa["sks_sekarang_total"] - gpa["sks_sekarang_graded"])
-        if self.spin_rem_sks.value() == 0 and ungraded_sks > 0:
-            self.spin_rem_sks.blockSignals(True)
-            self.spin_rem_sks.setValue(ungraded_sks)
-            self.spin_rem_sks.blockSignals(False)
-        self._refresh_target_and_proj()
+        new_ids = [str(c.get("id") or f"row_{i}") for i, c in enumerate(courses)]
+        if new_ids == self._course_row_ids and self.tbl.rowCount() == len(courses):
+            # Perbarui in-place tanpa menghancurkan widget baris agar fokus input tetap terjaga
+            for r, c in enumerate(courses):
+                item0 = self.tbl.item(r, 0)
+                nm = c.get("nama", "-")
+                if item0 is None:
+                    self.tbl.setItem(r, 0, QTableWidgetItem(nm))
+                elif item0.text() != nm:
+                    item0.setText(nm)
 
-        self.tbl.setRowCount(len(courses))
-        for r, c in enumerate(courses):
-            self.tbl.setItem(r, 0, QTableWidgetItem(c.get("nama", "-")))
+                sp = self.tbl.cellWidget(r, 1)
+                if isinstance(sp, QSpinBox) and not sp.hasFocus():
+                    want_sks = int(c.get("sks") or 2)
+                    if sp.value() != want_sks:
+                        sp.blockSignals(True)
+                        sp.setValue(want_sks)
+                        sp.blockSignals(False)
 
-            sp = QSpinBox()
-            sp.setRange(1, 6)
-            sp.setValue(int(c.get("sks") or 2))
-            sp.valueChanged.connect(lambda val, cid=c.get("id"): self._update_course(cid, sks=val))
-            self.tbl.setCellWidget(r, 1, sp)
+                cb = self.tbl.cellWidget(r, 2)
+                if isinstance(cb, QComboBox) and not cb.hasFocus():
+                    cur_g = (c.get("grade") or "").strip().upper()
+                    gi = cb.findData(cur_g)
+                    if gi >= 0 and cb.currentIndex() != gi:
+                        cb.blockSignals(True)
+                        cb.setCurrentIndex(gi)
+                        cb.blockSignals(False)
 
-            cb = QComboBox()
-            cb.addItem("(Belum)", "")
-            for g in config.GRADE_ORDER:
-                cb.addItem(g, g)
-            cur_g = (c.get("grade") or "").strip().upper()
-            gi = cb.findData(cur_g)
-            if gi >= 0:
-                cb.setCurrentIndex(gi)
-            cb.currentIndexChanged.connect(lambda _idx, box=cb, cid=c.get("id"): self._update_course(cid, grade=box.currentData()))
-            self.tbl.setCellWidget(r, 2, cb)
+                summ = academics.course_summary(c)
+                pts_txt = f"{summ['bobot_x_sks']}" if summ["bobot_x_sks"] is not None else "-"
+                item3 = self.tbl.item(r, 3)
+                if item3 is None:
+                    self.tbl.setItem(r, 3, QTableWidgetItem(pts_txt))
+                elif item3.text() != pts_txt:
+                    item3.setText(pts_txt)
+        else:
+            self._course_row_ids = new_ids
+            self.tbl.setRowCount(len(courses))
+            for r, c in enumerate(courses):
+                self.tbl.setItem(r, 0, QTableWidgetItem(c.get("nama", "-")))
 
-            summ = academics.course_summary(c)
-            pts_txt = f"{summ['bobot_x_sks']}" if summ["bobot_x_sks"] is not None else "-"
-            self.tbl.setItem(r, 3, QTableWidgetItem(pts_txt))
+                sp = QSpinBox()
+                sp.setRange(1, 6)
+                sp.setValue(int(c.get("sks") or 2))
+                sp.valueChanged.connect(lambda val, cid=c.get("id"): self._update_course(cid, sks=val))
+                self.tbl.setCellWidget(r, 1, sp)
+
+                cb = QComboBox()
+                cb.addItem("(Belum)", "")
+                for g in config.GRADE_ORDER:
+                    cb.addItem(g, g)
+                cur_g = (c.get("grade") or "").strip().upper()
+                gi = cb.findData(cur_g)
+                if gi >= 0:
+                    cb.setCurrentIndex(gi)
+                cb.currentIndexChanged.connect(lambda _idx, box=cb, cid=c.get("id"): self._update_course(cid, grade=box.currentData()))
+                self.tbl.setCellWidget(r, 2, cb)
+
+                summ = academics.course_summary(c)
+                pts_txt = f"{summ['bobot_x_sks']}" if summ["bobot_x_sks"] is not None else "-"
+                self.tbl.setItem(r, 3, QTableWidgetItem(pts_txt))
 
         _clear_layout(self.hist_list_lay)
         for idx, h in enumerate(hist):
             row = QHBoxLayout()
-            lbl = QLabel(f"{h.get('term', '-')} · {h.get('sks', 0)} SKS · Mutu {h.get('points', 0)}")
+            h_sks = int(h.get("sks") or 0)
+            h_pts = float(h.get("points") or 0.0)
+            h_ips = float(h["ips"]) if h.get("ips") is not None else (round(h_pts / h_sks, 2) if h_sks > 0 else 0.0)
+            lbl = QLabel(f"{h.get('term', '-')} · {h_sks} SKS · IPS {h_ips:.2f} · Mutu {h_pts:.2f}")
             btn = QPushButton("Hapus")
             btn.clicked.connect(lambda _=False, i=idx: self._remove_history(i))
             row.addWidget(lbl, 1)
@@ -685,12 +869,25 @@ class IpkView(QWidget):
 
     def _update_course(self, cid: str, sks: int = None, grade: str = None) -> None:
         st = self.get_store()
-        for c in st.get("courses") or []:
+        updated_idx = -1
+        updated_course = None
+        for idx, c in enumerate(st.get("courses") or []):
             if c.get("id") == cid:
                 if sks is not None:
                     c["sks"] = sks
                 if grade is not None:
                     c["grade"] = grade
+                updated_idx = idx
+                updated_course = c
                 break
         self.save_store(st)
+        if updated_course is not None and 0 <= updated_idx < self.tbl.rowCount():
+            summ = academics.course_summary(updated_course)
+            pts_txt = f"{summ['bobot_x_sks']}" if summ["bobot_x_sks"] is not None else "-"
+            item3 = self.tbl.item(updated_idx, 3)
+            if item3 is None:
+                self.tbl.setItem(updated_idx, 3, QTableWidgetItem(pts_txt))
+            else:
+                item3.setText(pts_txt)
+        self._refresh_summary_cards(st)
         QTimer.singleShot(0, self.dataChanged.emit)

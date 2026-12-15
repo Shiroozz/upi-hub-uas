@@ -40,6 +40,8 @@ _crypt32.CryptUnprotectData.restype = wt.BOOL
 _kernel32.LocalFree.argtypes = [ctypes.c_void_p]
 _kernel32.LocalFree.restype = ctypes.c_void_p
 
+CRYPTPROTECT_UI_FORBIDDEN = 0x1
+
 
 def _make_blob(data: bytes):
     buf = ctypes.create_string_buffer(data, len(data))
@@ -50,14 +52,22 @@ def _make_blob(data: bytes):
 def protect(data: bytes) -> bytes:
     in_blob, _buf = _make_blob(data)
     out = DATA_BLOB()
-    ok = _crypt32.CryptProtectData(
-        ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out)
-    )
-    if not ok:
-        raise ctypes.WinError()
     try:
+        ok = _crypt32.CryptProtectData(
+            ctypes.byref(in_blob),
+            None,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            ctypes.byref(out),
+        )
+        if not ok:
+            raise ctypes.WinError()
         return ctypes.string_at(out.pbData, out.cbData)
     finally:
+        if len(_buf):
+            ctypes.memset(_buf, 0, len(_buf))
         if out.pbData:
             _kernel32.LocalFree(ctypes.cast(out.pbData, ctypes.c_void_p))
 
@@ -65,12 +75,18 @@ def protect(data: bytes) -> bytes:
 def unprotect(data: bytes) -> bytes:
     in_blob, _buf = _make_blob(data)
     out = DATA_BLOB()
-    ok = _crypt32.CryptUnprotectData(
-        ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out)
-    )
-    if not ok:
-        raise ctypes.WinError()
     try:
+        ok = _crypt32.CryptUnprotectData(
+            ctypes.byref(in_blob),
+            None,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            ctypes.byref(out),
+        )
+        if not ok:
+            raise ctypes.WinError()
         return ctypes.string_at(out.pbData, out.cbData)
     finally:
         if out.pbData:

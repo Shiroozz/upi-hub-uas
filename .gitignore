@@ -13,6 +13,17 @@ __pycache__/
 *.pyc
 *.pyo
 
-# Screenshot / log / env lokal
+# Screenshot / log / env / virtualenv lokal
 *.log
 .env
+.venv/
+.venv-build/
+
+# Packaging / release outputs
+build/
+dist/
+release-out/
+
+# Catatan pribadi / cheatsheet lokal
+docs/CheatSheet_Engine_CPP.*
+docs/generate_cheatsheet.py

@@ -39,41 +39,49 @@
 | **Variabel, Tipe Data, Operator** | Kalkulasi bobot nilai, skor prioritas tugas, probabilitas kelulusan | `engine.cpp`, `academics.py` |
 | **Percabangan (`if/else`, `switch-case`)** | Konversi grade UPI (`A..E`), status absensi (`h/s/i/a`), menu CLI | `gradeIndexToPoints()`, `scoreToGrade()`, `simulasiAbsenRow()` |
 | **Perulangan (`for`, `while`, `do-while`)** | Simulasi Monte Carlo `10.000x`, loop iterasi matriks 2D, `do-while` CLI | `runFullJson()`, `runInteractiveCli()` |
-| **Array 1D, 2D & Multidimensi** | Skenario IPK, absensi 16 pertemuan, jadwal belajar, beban mingguan, graf materi, simulasi | `skenario[MAX_MATKUL][7]`, `absen[MAX_MATKUL][16]`, `jadwal[7][12]`, `beban2d[7][3]`, `minggu[16][MAX_MATKUL]`, `adj[MAX_MATERI][MAX_MATERI]`, `simMatrix[10000][MAX_MATKUL]` |
+| **Array 1D, 2D & Multidimensi** | Skenario IPK, absensi 16 pertemuan, jadwal belajar, beban mingguan, graf materi, simulasi | `skenario[MAX_MATKUL][7]`, `absen[MAX_MATKUL][16]`, `jadwal[7][13]`, `beban2d[7][3]`, `minggu[16][MAX_MATKUL]`, `adj[MAX_MATERI][MAX_MATERI]`, `simMatrix[10000][MAX_MATKUL]` |
 | **Fungsi, Prosedur & String** | Normalisasi teks pencarian, parsing TSV, JSON escaping, modularisasi hitung | `toLowerStr()`, `trimStr()`, `jsonEscape()`, `splitTab()` |
 | **Rekursif** | Backtracking kombinasi IPK, Levenshtein typo search, Binary Search, Merge Sort tugas, DFS klaster graf, Fuzzy Match | `cariKombinasiRekursif()`, `levenshteinRekursif()`, `binarySearchRekursif()`, `mergeSortTugasRekursif()`, `dfsGraphRekursif()`, `fuzzyMatchRekursif()` |
 | **Pointer (C++)** | Passing struct & baris array 2D tanpa mutasi, pointer swap, traversal fisika graf | `Course*`, `Tugas*`, `GraphNode*`, `swapTugas(Tugas*, Tugas*)`, `hitungMinimalUAS(Course*, ...)`, `simulasiAbsenRow(const char (*row)[16], ...)` |
 
 ---
 
-## Fitur Utama
+## Fitur Utama (v1.0.1)
 
 ### Analitik Studi (C++17 Core Engine)
-- **Radar Akademik & Ringkasan Semester**: Ringkasan matkul, SKS, arsip materi, dan statistik kehadiran semester.
+- **Radar Akademik, Jadwal Kuliah Hari Ini & Panduan Cepat**: Kartu **Jadwal Kuliah Hari Ini / Kelas Berikutnya** berbasis waktu lokal, ringkasan matkul/SKS/kehadiran semester, serta panduan 3 langkah + tombol **Muat Data Demo** saat aplikasi pertama kali dibuka.
 - **Estimasi Peluang Lulus (10.000x Monte Carlo)**: Simulasi probabilitas kelulusan absensi per mata kuliah.
-- **Knowledge Graph Materi**: Peta keterkaitan antar-materi memakai *Adjacency Matrix 2D*, *DFS Rekursif*, dan *Force-Directed Physics* (dirender langsung dengan `QPainter`).
-- **GPA & SKS Target Optimizer**: *Backtracking rekursif* mencari kombinasi nilai huruf (`A..E`) paling realistis untuk mencapai target IPK.
-- **Kalkulator Minimal Nilai UAS**: Hitung skor UAS minimal agar meraih nilai `A`, `AB`, atau `B` dari nilai Absen/Tugas/UTS.
+- **Knowledge Graph Materi**: Peta keterkaitan antar-materi lintas seluruh mata kuliah memakai *Adjacency Matrix 2D*, *DFS Rekursif*, dan *Force-Directed Physics* (dirender langsung dengan `QPainter`).
+- **GPA & SKS Target Optimizer + Bobot Custom**: *Backtracking rekursif* mencari kombinasi nilai huruf (`A..E`) paling realistis untuk target IPK, dilengkapi **edit bobot komponen (`Absen / Tugas / UTS / UAS %`)** per mata kuliah dan kalkulator minimal skor UAS.
+- **Projector IPK Berbasis IPS**: Input riwayat semester memakai **IPS (`0.00–4.00`) + SKS** dengan konversi mutu otomatis dan pembaruan proyeksi langsung tanpa kehilangan fokus ketik.
 - **Simulasi Aman Bolos (What-If)**: Simulasi non-destruktif dampak `+Hadir / +Izin / +Alpa` tanpa mengubah data asli.
-- **Pencarian Materi Kuliah**: Pencarian materi lintas mata kuliah toleran typo (*Levenshtein Distance Rekursif*) lengkap dengan cuplikan konteks & highlight kata kunci.
-- **Prioritas Tugas & Jadwal Kuliah SIAK Anti-Bentrok**: Pengurutan tugas (*Merge Sort Rekursif*), impor jadwal kuliah pribadi dari portal SIAK (`/perkuliahan/jadwal_kuliah`) atau input manual, dan rekomendasi slot belajar mingguan yang otomatis menghindari jam kuliah (`classBusy[7][12]`).
+- **Pencarian Materi Kuliah Multi-Kata**: Pencarian materi lintas mata kuliah mendukung query multi-kata toleran typo (*Levenshtein Distance Rekursif* + *Fuzzy Match*) lengkap dengan cuplikan konteks & highlight kata kunci.
+- **Prioritas Tugas & Jadwal Kuliah SIAK Anti-Bentrok**: Pengurutan tugas (*Merge Sort Rekursif*), dukungan **Tugas Manual** yang tetap aman saat sinkron SPOT, impor jadwal SIAK (`/perkuliahan/jadwal_kuliah`), dan rekomendasi slot belajar mingguan anti-bentrok (`classBusy[7][13]`).
 
 ### Portal Akademik & Utilitas
-- **Integrasi Portal SIAK & SPOT**: Sinkronisasi daftar mata kuliah, tugas, materi, absensi (pertemuan yang sudah terisi resmi dari SPOT otomatis terkunci; pertemuan kosong tetap dapat diisi manual), dan jadwal kuliah SIAK dengan auto-login terenkripsi DPAPI.
-- **Laporan PDF**: Tersedia [Laporan Formal Produk](docs/Laporan_Formal_UPI-Hub.pdf), [Panduan ELI5](docs/Panduan_ELI5_UPI-Hub.pdf), dan [Dokumentasi STE-100](docs/Dokumentasi_STE100_UPI-Hub.pdf) di folder `docs/`.
+- **Integrasi Portal SIAK & SPOT**: Sinkronisasi daftar mata kuliah, tugas, materi (aman untuk sync parsial), absensi terkunci SPOT, dan jadwal kuliah SIAK dengan auto-login terenkripsi DPAPI serta **Global Sync Status Bar + tombol Batal** yang terlihat di semua tab.
+- **Laporan PDF**: Tersedia [Laporan Formal Produk](docs/Laporan_Formal_UPI-Hub.pdf), [Panduan Penggunaan](docs/Panduan_ELI5_UPI-Hub.pdf), dan [Panduan Operasional](docs/Dokumentasi_STE100_UPI-Hub.pdf) di folder `docs/`.
 - **Command Palette (`Ctrl+K` / `Alt+U`)**: Akses cepat ke seluruh fitur analitik dan pencarian materi.
-- **Konverter PDF Lokal**: Menggabungkan gambar atau mengonversi teks/kode ke PDF langsung di aplikasi (`pdf_tools.py`).
+- **Konverter PDF Lokal**: Menggabungkan gambar (berjalan di *background thread* agar UI tetap responsif) atau mengonversi teks/kode ke PDF dengan pilihan font **Helvetica / Courier / Times** (`8–24 pt`) dan ukuran kertas **A4 / Letter / F4** (`pdf_tools.py`).
 
 ---
 
-## Cara Menjalankan
+## Cara Memasang & Menjalankan
 
-### 1. Requirement
+### Jalur 1 — Pengguna Akhir (Installer Windows, Tanpa Install Python/C++)
+1. Unduh **`UPI-Hub-Setup-1.0.1.exe`** dari halaman **GitHub Releases**.
+2. Jalankan installer tersebut dan ikuti langkah pemasangan hingga selesai.
+   > **Catatan Windows SmartScreen:** Karena installer rilis proyek akademik ini belum menggunakan sertifikat *code-signing* berbayar, Windows mungkin menampilkan dialog *"Windows protected your PC"*. Klik **More info** lalu klik **Run anyway** untuk melanjutkan instalasi.
+3. Buka **UPI-Hub** langsung dari **Start Menu** atau pintasan **Desktop**.
+
+### Jalur 2 — Pengembang (Build dari Source Code)
+
+#### 1. Prasyarat
 - **Windows 10/11** (64-bit).
-- **Python 3.10+** (`pip install -r requirements.txt` — menginstal `PySide6` & `beautifulsoup4`).
-- **Visual Studio 2022 Build Tools** (workload *Desktop development with C++*) untuk kompilasi ulang `engine.exe`.
+- **Python 3.10+** (`pip install -r requirements.txt` — menginstal `PySide6` & `beautifulsoup4`; **`Pillow` bersifat opsional** hanya untuk format gambar selain JPG/PNG seperti WEBP, BMP, atau GIF).
+- **Visual Studio 2022 Build Tools** (workload *Desktop development with C++*) atau **MinGW `g++`** untuk mengompilasi `engine.exe`.
 
-### 2. Build & Jalankan
+#### 2. Build & Jalankan
 ```bat
 :: 1. Install library Python
 pip install -r requirements.txt
@@ -89,7 +97,7 @@ Untuk mencoba **mode terminal C++ murni** (tanpa UI desktop):
 engine.exe
 ```
 
-### 3. Pengujian
+#### 3. Pengujian
 ```bat
 python tests_py.py
 python audit_engine.py

@@ -153,7 +153,7 @@ class KnowledgeGraphCanvas(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(420)
+        self.setMinimumHeight(340)
         self.setMouseTracking(True)
         self._nodes = []
         self._edges = []

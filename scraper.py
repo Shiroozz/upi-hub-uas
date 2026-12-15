@@ -95,19 +95,30 @@ def due_notifications(store_data: dict, now_ts: int) -> list:
     return notes
 
 
-def merge_materi(store_data: dict, parsed: list, course_name: str) -> int:
+def merge_materi(store_data: dict, parsed: list, course_name: str, cid: str = "", tid: str = "") -> int:
     known = {m.get("url"): m for m in store_data["materi"]}
     added = 0
+    cid_s = str(cid or "").strip()
+    tid_s = str(tid or "").strip()
     for m in parsed:
         ex = known.get(m["url"])
         if ex:
             ex.update({"judul": m["judul"], "course": course_name,
                        "pertemuan": m["pertemuan"], "deskripsi": m["deskripsi"]})
+            if cid_s:
+                ex["cid"] = cid_s
+            if tid_s:
+                ex["tid"] = tid_s
         else:
-            store_data["materi"].append({
+            item = {
                 "judul": m["judul"], "url": m["url"], "course": course_name,
                 "pertemuan": m["pertemuan"], "deskripsi": m["deskripsi"],
-            })
+            }
+            if cid_s:
+                item["cid"] = cid_s
+            if tid_s:
+                item["tid"] = tid_s
+            store_data["materi"].append(item)
             known[m["url"]] = store_data["materi"][-1]
             added += 1
     return added
@@ -192,7 +203,7 @@ def apply_scrape(store_data: dict, pages: dict, background: bool) -> dict:
             if not background:
                 mhtml = (tdata or {}).get("materi")
                 if mhtml:
-                    merge_materi(store_data, spot_parse.parse_materi(mhtml), name)
+                    merge_materi(store_data, spot_parse.parse_materi(mhtml), name, cid=cid, tid=tid)
 
     # Auto-archive: tugas yang hilang dari SPOT 3x cek berturut-turut
     for t in store_data["tugas"]:
