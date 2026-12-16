@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QSizePolicy,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -80,7 +81,7 @@ class SectionCard(QFrame):
             self.sub_lbl = None
 
 
-def make_badge(text: str, tone: str = "blue") -> QLabel:
+def make_badge(text: str, tone: str = "blue", max_chars: int = 0) -> QLabel:
     colors = {
         "blue": ("#EFF6FF", "#1D4ED8", "#BFDBFE"),
         "ok": ("#ECFDF5", SUCCESS, "#BBF7D0"),
@@ -89,7 +90,14 @@ def make_badge(text: str, tone: str = "blue") -> QLabel:
         "muted": ("#F1F5F9", TEXT_SOFT, BORDER),
     }
     bg, fg, bd = colors.get(tone, colors["blue"])
-    lbl = QLabel(text)
+    full_text = str(text or "")
+    disp = full_text
+    if max_chars > 3 and len(full_text) > max_chars:
+        disp = full_text[: max_chars - 1].rstrip() + "…"
+    lbl = QLabel(disp)
+    if disp != full_text:
+        lbl.setToolTip(full_text)
+    lbl.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
     lbl.setStyleSheet(
         f"background:{bg};color:{fg};border:1px solid {bd};border-radius:10px;"
         "padding:2px 8px;font-size:11px;font-weight:700;"
@@ -150,17 +158,26 @@ class KnowledgeGraphCanvas(QWidget):
     """Canvas graf interaktif berbasis QPainter untuk Knowledge Graph C++."""
 
     nodeSelected = Signal(dict)
+    selectionCleared = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(340)
+        self.setMinimumHeight(320)
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.ClickFocus)
         self._nodes = []
         self._edges = []
         self._courses = []
         self._filter = "ALL"
         self._hover = None
         self._selected = None
+
+    def clear_selection(self, emit_signal: bool = True) -> None:
+        had_sel = self._selected is not None
+        self._selected = None
+        self.update()
+        if had_sel and emit_signal:
+            self.selectionCleared.emit()
 
     def set_graph(self, kg: dict) -> None:
         self._nodes = kg.get("nodes") or []
@@ -171,12 +188,20 @@ class KnowledgeGraphCanvas(QWidget):
             if c not in seen:
                 seen.append(c)
         self._courses = seen
-        if self._selected and not any(n.get("id") == self._selected.get("id") for n in self._nodes):
+        vis = self._visible_ids()
+        if self._selected and self._selected.get("id") not in vis:
             self._selected = None
+        if self._hover and self._hover.get("id") not in vis:
+            self._hover = None
         self.update()
 
     def set_filter(self, course: str) -> None:
         self._filter = course or "ALL"
+        vis = self._visible_ids()
+        if self._selected and self._selected.get("id") not in vis:
+            self._selected = None
+        if self._hover and self._hover.get("id") not in vis:
+            self._hover = None
         self.update()
 
     def _visible_ids(self) -> set:
@@ -205,14 +230,35 @@ class KnowledgeGraphCanvas(QWidget):
             self.update()
         super().mouseMoveEvent(event)
 
+    def leaveEvent(self, event) -> None:
+        if self._hover is not None:
+            self._hover = None
+            self.setCursor(Qt.ArrowCursor)
+            self.update()
+        super().leaveEvent(event)
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
             hit = self._pick(event.position())
             if hit:
-                self._selected = hit
-                self.update()
-                self.nodeSelected.emit(hit)
+                if self._selected is not None and self._selected.get("id") == hit.get("id"):
+                    self._hover = None
+                    self.clear_selection(emit_signal=True)
+                else:
+                    self._selected = hit
+                    self.update()
+                    self.nodeSelected.emit(hit)
+            else:
+                self._hover = None
+                self.clear_selection(emit_signal=True)
         super().mousePressEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key_Escape and self._selected is not None:
+            self._hover = None
+            self.clear_selection(emit_signal=True)
+            return
+        super().keyPressEvent(event)
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
@@ -227,6 +273,8 @@ class KnowledgeGraphCanvas(QWidget):
 
         vis = self._visible_ids()
         focus = self._hover or self._selected
+        if focus is not None and focus.get("id") not in vis:
+            focus = None
         neighbors = set()
         if focus:
             neighbors.add(focus["id"])
@@ -273,7 +321,7 @@ class KnowledgeGraphCanvas(QWidget):
                 p.setPen(QColor("#F8FAFC"))
                 p.setFont(QFont("Segoe UI", 9, QFont.Bold))
                 lbl = str(n.get("label", ""))[:36]
-                tx = min(self.width() - 210.0, pt.x() + 10.0)
+                tx = max(8.0, min(self.width() - 210.0, pt.x() + 10.0))
                 ty = max(18.0, pt.y() - 8.0)
                 p.drawText(QPointF(tx, ty), lbl)
 
@@ -287,17 +335,18 @@ class CommandPaletteDialog(QDialog):
         ("radar", "> radar", "Buka Radar Akademik & Peluang Lulus"),
         ("graph", "> graph", "Buka Knowledge Graph Materi SPOT"),
         ("optimizer", "> optimizer", "Buka GPA Optimizer & Kalkulator UAS"),
-        ("whatif", "> whatif", "Buka Simulasi Aman Bolos (What-If)"),
-        ("explorer", "> explorer", "Buka Pencarian Materi Kuliah"),
         ("tugas", "> tugas", "Buka Daftar Tugas SPOT"),
-        ("materi", "> materi", "Buka Arsip Materi SPOT"),
+        ("materi", "> materi", "Buka Arsip & Pencarian Materi SPOT (Toleran Typo)"),
+        ("unduhan", "> unduhan", "Buka Riwayat Materi yang Pernah Diunduh"),
         ("absensi", "> absensi", "Buka Absensi Per Matkul"),
         ("ipk", "> ipk", "Buka Projector IPK"),
         ("pdf", "> pdf", "Buka Konverter PDF"),
+        ("reset", "> reset", "Reset Sesi Portal (jika SPOT/SIAK macet atau 404)"),
     ]
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._accepted = False
         self.setWindowTitle("Perintah Cepat UPI-Hub")
         self.setFixedWidth(520)
         self.setModal(True)
@@ -307,11 +356,13 @@ class CommandPaletteDialog(QDialog):
         lay.setSpacing(8)
 
         self.inp = QLineEdit()
+        self.inp.setCursor(Qt.IBeamCursor)
         self.inp.setPlaceholderText("Ketik perintah atau 'cari <topik>' (misal: cari rekursif)...")
         self.inp.textChanged.connect(self._refresh)
         lay.addWidget(self.inp)
 
         self.lst = QListWidget()
+        self.lst.setCursor(Qt.PointingHandCursor)
         self.lst.setMinimumHeight(270)
         self.lst.itemActivated.connect(self._accept_item)
         self.lst.itemClicked.connect(self._accept_item)
@@ -337,7 +388,8 @@ class CommandPaletteDialog(QDialog):
         for key, label, desc in self.COMMANDS:
             if not q or q in label.lower() or q in desc.lower():
                 it = QListWidgetItem(f"{label}    —    {desc}")
-                it.setData(Qt.UserRole, ("tab", key))
+                act = "reset" if key == "reset" else "tab"
+                it.setData(Qt.UserRole, (act, key))
                 self.lst.addItem(it)
 
         if self.lst.count() > 0:
@@ -360,6 +412,12 @@ class CommandPaletteDialog(QDialog):
         super().keyPressEvent(event)
 
     def _accept_item(self, item: QListWidgetItem) -> None:
-        act, arg = item.data(Qt.UserRole)
+        if self._accepted or item is None:
+            return
+        data = item.data(Qt.UserRole)
+        if not data:
+            return
+        self._accepted = True
+        act, arg = data
         self.accept()
         self.commandChosen.emit(act, arg)

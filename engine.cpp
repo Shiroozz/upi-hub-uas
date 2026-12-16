@@ -12,7 +12,7 @@
  *
  * Mode eksekusi engine.exe:
  *  - engine.exe --json <file.tsv> [query]                  : Analisis penuh JSON untuk engine_bridge.py
- *  - engine.exe --whatif <file.tsv> <id> <+H> <+I> <+A>    : Simulasi absen What-If via simulasiAbsenRow()
+ *  - engine.exe --whatif <file.tsv> <id> <+H> <+TH>        : Simulasi absen What-If via simulasiAbsenRow()
  *  - engine.exe [file.tsv]                                 : Mode CLI interaktif (otomatis muat data demo jika kosong)
  */
 
@@ -32,10 +32,10 @@
 #include <string>
 #include <vector>
 
-static const int MAX_MATKUL    = 24;
-static const int MAX_PERTEMUAN = 16;
-static const int MAX_TUGAS     = 128;
-static const int MAX_MATERI    = 512;
+static const int MAX_MATKUL    = 40;
+static const int MAX_PERTEMUAN = 24;
+static const int MAX_TUGAS     = 512;
+static const int MAX_MATERI    = 1024;
 static const int MAX_SIM       = 10000;
 static const int START_HOUR    = 7;   // Kuliah UPI mulai jam 07:00
 static const int MAX_SLOTS     = 13;  // 07:00 s.d. 19:00 (13 slot jam)
@@ -57,7 +57,11 @@ struct Course {
     std::string grade;
     double komponen[4] = {90.0, 80.0, 75.0, 0.0}; // [0]=Absen, [1]=Tugas, [2]=UTS, [3]=UAS
     double bobot[4]    = {10.0, 25.0, 30.0, 35.0}; // default: 10, 25, 30, 35
-    char meetings[MAX_PERTEMUAN] = {'-','-','-','-','-','-','-','-','-','-','-','-','-','-','-','-'};
+    char meetings[MAX_PERTEMUAN];
+
+    Course() {
+        for (int i = 0; i < MAX_PERTEMUAN; i++) meetings[i] = '-';
+    }
 };
 
 struct Tugas {
@@ -86,6 +90,17 @@ struct GraphNode {
     double vx, vy;
     int degree;
 };
+
+static double finiteOr(double v, double fallback = 0.0) {
+    return std::isfinite(v) ? v : fallback;
+}
+
+static char normalizeMeetingChar(char raw) {
+    char c = (char)std::tolower((unsigned char)raw);
+    if (c == 'h') return 'h';
+    if (c == 'a' || c == 'i' || c == 's') return 'a';
+    return '-';
+}
 
 // ------------------------------------------------------------------
 // Fungsi & Prosedur Dasar: Konversi Nilai (switch-case), String, UTF-8
@@ -117,7 +132,7 @@ double gradeIndexToPoints(int idx) {
 }
 
 std::string scoreToGrade(double skor) {
-    if (std::isnan(skor) || skor < 0.0) skor = 0.0;
+    if (!std::isfinite(skor) || skor < 0.0) skor = 0.0;
     if (skor > 100.0) skor = 100.0;
     int bucket = (int)(skor / 5.0);
     switch (bucket) {
@@ -316,7 +331,7 @@ static double resolveEffectiveBobot(const Course* m, double effBobot[4]) {
     double sumBobot = 0.0;
     if (m) {
         for (int i = 0; i < 4; i++) {
-            double b = (std::isnan(m->bobot[i]) || m->bobot[i] < 0.0) ? 0.0 : m->bobot[i];
+            double b = (!std::isfinite(m->bobot[i]) || m->bobot[i] < 0.0) ? 0.0 : m->bobot[i];
             effBobot[i] = b;
             sumBobot += b;
         }
@@ -338,14 +353,14 @@ double hitungMinimalUAS(const Course* m, double targetSkor) {
 
     double w03 = 0.0;
     for (int i = 0; i < 3; i++) {
-        w03 += m->komponen[i] * (effBobot[i] / sumBobot);
+        w03 += finiteOr(m->komponen[i], 0.0) * (effBobot[i] / sumBobot);
     }
     double wUas = effBobot[3] / sumBobot;
     // Jika bobot UAS == 0, UAS tidak memengaruhi nilai akhir (cegah pembagian nol)
     if (wUas <= 1e-9) {
         return (w03 + 1e-9 >= targetSkor) ? 0.0 : 999.0;
     }
-    return (targetSkor - w03) / wUas;
+    return finiteOr((targetSkor - w03) / wUas, 0.0);
 }
 
 GradeBreakdownOut hitungBreakdownNilai(const Course* m) {
@@ -357,11 +372,11 @@ GradeBreakdownOut hitungBreakdownNilai(const Course* m) {
 
     double weighted = 0.0;
     for (int i = 0; i < 4; i++) {
-        out.bobot[i] = effBobot[i];
-        weighted += m->komponen[i] * (effBobot[i] / sumBobot);
+        out.bobot[i] = finiteOr(effBobot[i], 0.0);
+        weighted += finiteOr(m->komponen[i], 0.0) * (effBobot[i] / sumBobot);
     }
 
-    out.current_weighted = weighted;
+    out.current_weighted = finiteOr(weighted, 0.0);
     out.needed_uas_A  = hitungMinimalUAS(m, gradeTargetMinScore("A"));
     out.needed_uas_AB = hitungMinimalUAS(m, gradeTargetMinScore("AB"));
     out.needed_uas_B  = hitungMinimalUAS(m, gradeTargetMinScore("B"));
@@ -476,76 +491,72 @@ bool fuzzyMatchRekursif(const char* pat, const char* txt) {
 }
 
 // ------------------------------------------------------------------
-// 5. Simulasi "Aman Bolos / Izin" (Pointer baris Array 2D absen[N][16])
+// 5. Simulasi Kehadiran Hadir / Tidak Hadir (Pointer baris Array 2D absen[N][24])
 // ------------------------------------------------------------------
 struct AbsenSimResult {
     int held;
     int planned;
     int hadir;
-    int sakit;
-    int izin;
-    int alpa;
+    int tidak_hadir;
     double pct;
-    int max_alpha_left;
+    int max_absent_left;
     bool safe;
 };
 
-AbsenSimResult simulasiAbsenRow(const char (*row)[MAX_PERTEMUAN], int planned, int min_pct, int add_h, int add_i, int add_a) {
+AbsenSimResult simulasiAbsenRow(const char (*row)[MAX_PERTEMUAN], int planned, int min_pct, int add_h, int add_a) {
     int effMin = (min_pct > 0 && min_pct <= 100) ? min_pct : 75;
-    int basePlanned = (planned > 0) ? planned : MAX_PERTEMUAN;
+    int basePlanned = (planned > 0) ? planned : 16;
     add_h = std::max(0, add_h);
-    add_i = std::max(0, add_i);
     add_a = std::max(0, add_a);
 
-    // Salin baris array 2D melalui pointer tanpa memutasi data asli
+    // Salin & normalisasi baris array 2D melalui pointer tanpa memutasi data asli
+    // Data lama 'i' / 's' otomatis dinormalisasi sebagai 'a' (tidak hadir)
     char copyRow[MAX_PERTEMUAN];
-    for (int k = 0; k < MAX_PERTEMUAN; k++) copyRow[k] = (*row)[k];
+    for (int k = 0; k < MAX_PERTEMUAN; k++) {
+        copyRow[k] = normalizeMeetingChar((*row)[k]);
+    }
 
-    // Isi slot kosong ('-') terlebih dahulu, lalu catat overflow jika melebihi 16 slot
-    int remH = add_h, remI = add_i, remA = add_a;
+    // Isi slot kosong ('-') terlebih dahulu, lalu catat overflow jika melebihi MAX_PERTEMUAN slot
+    int remH = add_h, remA = add_a;
     for (int k = 0; k < MAX_PERTEMUAN; k++) {
         if (copyRow[k] == '-') {
             if (remH > 0)      { copyRow[k] = 'h'; remH--; }
-            else if (remI > 0) { copyRow[k] = 'i'; remI--; }
             else if (remA > 0) { copyRow[k] = 'a'; remA--; }
             else break;
         }
     }
 
-    AbsenSimResult r = {0, basePlanned, 0, 0, 0, 0, 100.0, 0, true};
+    AbsenSimResult r = {0, basePlanned, 0, 0, 100.0, 0, true};
     for (int k = 0; k < MAX_PERTEMUAN; k++) {
         switch (copyRow[k]) {
-            case 'h': r.hadir++; r.held++; break;
-            case 's': r.sakit++; r.held++; break;
-            case 'i': r.izin++;  r.held++; break;
-            case 'a': r.alpa++;  r.held++; break;
+            case 'h': r.hadir++;       r.held++; break;
+            case 'a': r.tidak_hadir++; r.held++; break;
             default: break;
         }
     }
-    // Tambahkan skenario di luar 16 slot (mis. simulasi pada matkul yang sudah penuh)
-    r.hadir += remH;
-    r.izin  += remI;
-    r.alpa  += remA;
-    r.held  += (remH + remI + remA);
-    r.planned = std::max(basePlanned, r.held);
+    // Tambahkan skenario di luar MAX_PERTEMUAN slot (mis. simulasi pada matkul yang sudah penuh)
+    r.hadir       += remH;
+    r.tidak_hadir += remA;
+    r.held        += (remH + remA);
+    r.planned      = std::max(basePlanned, r.held);
 
     double rawPct = (r.held > 0) ? (100.0 * (double)r.hadir / (double)r.held) : 100.0;
-    r.pct = std::round(rawPct * 10.0) / 10.0;
+    r.pct = finiteOr(std::round(rawPct * 10.0) / 10.0, 0.0);
     // Perbandingan float langsung — tidak pernah membulatkan 84.6% menjadi safe=true untuk min_pct=85
     r.safe = (r.held == 0) ? true : (rawPct + 1e-9 >= (double)effMin);
 
-    // Hitung sisa jatah alpa berbasis total pertemuan terencana (planned) bila held < planned
-    int missed = r.held - r.hadir; // sakit + izin + alpa
+    // Hitung sisa jatah tidak hadir berbasis total pertemuan terencana (planned) bila held < planned
+    int missed = r.tidak_hadir;
     if (r.held < r.planned) {
         int minHadirNeeded = (r.planned * effMin + 99) / 100; // ceil(planned * min_pct / 100)
         int maxTotalMissed = r.planned - minHadirNeeded;
         int remMeetings = r.planned - r.held;
-        r.max_alpha_left = std::max(0, std::min(remMeetings, maxTotalMissed - missed));
+        r.max_absent_left = std::max(0, std::min(remMeetings, maxTotalMissed - missed));
     } else if (r.held > 0 && r.safe) {
         int allowed = (r.hadir * 100) / effMin - r.held;
-        r.max_alpha_left = std::max(0, allowed);
+        r.max_absent_left = std::max(0, allowed);
     } else {
-        r.max_alpha_left = 0;
+        r.max_absent_left = 0;
     }
     return r;
 }
@@ -566,7 +577,7 @@ static void dfsGraphRekursif(int u, int n, const double* adjFlat, bool* visited,
     visited[u] = true;
     compIds[u] = compId;
     for (int v = 0; v < n; v++) {
-        if (!visited[v] && *(adjFlat + u * MAX_MATERI + v) > 0.15) {
+        if (!visited[v] && *(adjFlat + (size_t)u * (size_t)n + (size_t)v) > 0.15) {
             dfsGraphRekursif(v, n, adjFlat, visited, compIds, compId);
         }
     }
@@ -586,6 +597,13 @@ static std::vector<std::string> splitTab(const std::string& line) {
     return out;
 }
 
+struct ScheduleEntry {
+    int day = 0;
+    int start_h = 8;
+    int end_h = 10;
+    std::string course;
+};
+
 struct EngineState {
     Course courses[MAX_MATKUL];
     int n_courses = 0;
@@ -596,43 +614,60 @@ struct EngineState {
     double hist_points = 0.0;
     int hist_sks = 0;
     double target_ipk = 3.50;
+    int max_combos = 30;
     bool classBusy[7][MAX_SLOTS] = {{false}};
+    bool studyBusy[7][MAX_SLOTS] = {{false}};
+    std::vector<ScheduleEntry> classEntries;
+    std::vector<ScheduleEntry> userStudyEntries;
 };
 
 static bool loadInputFile(const std::string& path, EngineState* st) {
     std::ifstream in(path);
     if (!in.is_open()) return false;
+    int droppedCourses = 0, droppedTugas = 0, droppedMateri = 0;
     std::string line;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty()) continue;
         auto cols = splitTab(line);
         if (cols[0] == "PROFILE" && cols.size() >= 4) {
-            st->hist_sks    = std::atoi(cols[1].c_str());
-            st->hist_points = std::atof(cols[2].c_str());
-            st->target_ipk  = std::atof(cols[3].c_str());
-        } else if (cols[0] == "COURSE" && cols.size() >= 8 && st->n_courses < MAX_MATKUL) {
+            st->hist_sks    = std::max(0, std::atoi(cols[1].c_str()));
+            st->hist_points = finiteOr(std::atof(cols[2].c_str()), 0.0);
+            st->target_ipk  = finiteOr(std::atof(cols[3].c_str()), 3.50);
+            if (st->target_ipk < 0.0) st->target_ipk = 0.0;
+            if (cols.size() >= 5) {
+                int mc = std::atoi(cols[4].c_str());
+                st->max_combos = std::max(1, std::min(100, mc > 0 ? mc : 30));
+            }
+        } else if (cols[0] == "COURSE" && cols.size() >= 8) {
+            if (st->n_courses >= MAX_MATKUL) {
+                droppedCourses++;
+                continue;
+            }
             Course* c = &st->courses[st->n_courses++];
             c->id      = cols[1];
             c->kode    = cols[2];
             c->nama    = cols[3];
-            c->sks     = std::atoi(cols[4].c_str());
-            c->min_pct = std::atoi(cols[5].c_str());
-            c->planned = std::atoi(cols[6].c_str());
+            c->sks     = std::max(0, std::atoi(cols[4].c_str()));
+            int mp     = std::atoi(cols[5].c_str());
+            c->min_pct = (mp > 0 && mp <= 100) ? mp : 75;
+            int pl     = std::atoi(cols[6].c_str());
+            c->planned = (pl > 0) ? pl : 16;
             c->grade   = cols[7];
             std::string mt = (cols.size() >= 9) ? cols[8] : "";
             for (int i = 0; i < MAX_PERTEMUAN; i++) {
-                c->meetings[i] = (i < (int)mt.size() && mt[i] != '_') ? mt[i] : '-';
+                char rawCh = (i < (int)mt.size() && mt[i] != '_') ? mt[i] : '-';
+                c->meetings[i] = normalizeMeetingChar(rawCh);
             }
-            c->komponen[0] = (cols.size() >= 10) ? std::atof(cols[9].c_str()) : 90.0;
-            c->komponen[1] = (cols.size() >= 11) ? std::atof(cols[10].c_str()) : 80.0;
-            c->komponen[2] = (cols.size() >= 12) ? std::atof(cols[11].c_str()) : 75.0;
-            c->komponen[3] = (cols.size() >= 13) ? std::atof(cols[12].c_str()) : 0.0;
+            c->komponen[0] = (cols.size() >= 10) ? finiteOr(std::atof(cols[9].c_str()), 90.0) : 90.0;
+            c->komponen[1] = (cols.size() >= 11) ? finiteOr(std::atof(cols[10].c_str()), 80.0) : 80.0;
+            c->komponen[2] = (cols.size() >= 12) ? finiteOr(std::atof(cols[11].c_str()), 75.0) : 75.0;
+            c->komponen[3] = (cols.size() >= 13) ? finiteOr(std::atof(cols[12].c_str()), 0.0) : 0.0;
             if (cols.size() >= 17) {
                 double bSum = 0.0;
                 for (int bi = 0; bi < 4; bi++) {
-                    double bv = std::atof(cols[13 + bi].c_str());
-                    c->bobot[bi] = (std::isnan(bv) || bv < 0.0) ? 0.0 : bv;
+                    double bv = finiteOr(std::atof(cols[13 + bi].c_str()), 0.0);
+                    c->bobot[bi] = (bv < 0.0) ? 0.0 : bv;
                     bSum += c->bobot[bi];
                 }
                 if (bSum <= 1e-9) {
@@ -641,19 +676,27 @@ static bool loadInputFile(const std::string& path, EngineState* st) {
             } else {
                 c->bobot[0] = 10.0; c->bobot[1] = 25.0; c->bobot[2] = 30.0; c->bobot[3] = 35.0;
             }
-        } else if (cols[0] == "TUGAS" && cols.size() >= 8 && st->n_tugas < MAX_TUGAS) {
+        } else if (cols[0] == "TUGAS" && cols.size() >= 8) {
+            if (st->n_tugas >= MAX_TUGAS) {
+                droppedTugas++;
+                continue;
+            }
             Tugas* t = &st->tugas[st->n_tugas++];
             t->id         = cols[1];
             t->judul      = cols[2];
             t->course     = cols[3];
-            t->sks        = std::atoi(cols[4].c_str());
-            t->hours_left = std::atof(cols[5].c_str());
-            t->est_hours  = std::atoi(cols[6].c_str());
-            t->done       = std::atoi(cols[7].c_str());
+            t->sks        = std::max(0, std::atoi(cols[4].c_str()));
+            t->hours_left = finiteOr(std::atof(cols[5].c_str()), 120.0);
+            t->est_hours  = std::max(1, std::atoi(cols[6].c_str()));
+            t->done       = std::atoi(cols[7].c_str()) ? 1 : 0;
             t->week_idx   = (cols.size() >= 9) ? std::atoi(cols[8].c_str()) : 0;
-            double urg = (t->hours_left <= 0) ? 100.0 : std::max(1.0, 200.0 / (t->hours_left + 1.0));
-            t->priority_score = t->done ? 0.0 : (urg + t->sks * 4.0 + t->est_hours * 2.0);
-        } else if (cols[0] == "MATERI" && cols.size() >= 6 && st->n_materi < MAX_MATERI) {
+            double urg = (t->hours_left <= 0.0) ? 100.0 : std::max(1.0, 200.0 / (t->hours_left + 1.0));
+            t->priority_score = t->done ? 0.0 : finiteOr(urg + t->sks * 4.0 + t->est_hours * 2.0, 0.0);
+        } else if (cols[0] == "MATERI" && cols.size() >= 6) {
+            if (st->n_materi >= MAX_MATERI) {
+                droppedMateri++;
+                continue;
+            }
             Materi* m = &st->materi[st->n_materi++];
             m->course      = cols[1];
             m->pertemuan   = cols[2];
@@ -664,12 +707,33 @@ static bool loadInputFile(const std::string& path, EngineState* st) {
             int d = std::atoi(cols[1].c_str());
             int sh = std::atoi(cols[2].c_str());
             int eh = std::atoi(cols[3].c_str());
+            std::string cname = (cols.size() >= 5) ? trimStr(cols[4]) : "";
             if (d >= 0 && d < 7) {
                 for (int h = sh - START_HOUR; h < eh - START_HOUR; h++) {
                     if (h >= 0 && h < MAX_SLOTS) st->classBusy[d][h] = true;
                 }
+                if (!cname.empty()) {
+                    st->classEntries.push_back({d, sh, eh, cname});
+                }
+            }
+        } else if (cols[0] == "STUDY" && cols.size() >= 4) {
+            int d = std::atoi(cols[1].c_str());
+            int sh = std::atoi(cols[2].c_str());
+            int eh = std::atoi(cols[3].c_str());
+            std::string cname = (cols.size() >= 5) ? trimStr(cols[4]) : "";
+            if (d >= 0 && d < 7) {
+                for (int h = sh - START_HOUR; h < eh - START_HOUR; h++) {
+                    if (h >= 0 && h < MAX_SLOTS) st->studyBusy[d][h] = true;
+                }
+                st->userStudyEntries.push_back({d, sh, eh, cname});
             }
         }
+    }
+    if (droppedCourses > 0 || droppedTugas > 0 || droppedMateri > 0) {
+        std::cerr << "[PERINGATAN] Batas kapasitas tercapai (dilewati: "
+                  << droppedCourses << " matkul, "
+                  << droppedTugas << " tugas, "
+                  << droppedMateri << " materi).\n";
     }
     return true;
 }
@@ -867,52 +931,187 @@ static void buildWeeklyLoad2D(const EngineState* st, int beban2d[7][3]) {
     }
 }
 
-static void buildStudySchedule(const EngineState* st, const char absen[MAX_MATKUL][MAX_PERTEMUAN], std::string jadwal[7][MAX_SLOTS]) {
-    for (int d = 0; d < 7; d++)
-        for (int h = 0; h < MAX_SLOTS; h++)
+static int studyHourComfortScore(int hour) {
+    switch (hour) {
+        case 19: return 42;
+        case 16: return 34;
+        case 15:
+        case 18: return 28;
+        case 10:
+        case 14: return 24;
+        case 13:
+        case 17: return 20;
+        case 11: return 18;
+        case 9:  return 12;
+        case 12: return 10;
+        case 8:  return -10;
+        default: return -25;
+    }
+}
+
+static void buildStudySchedule(
+    const EngineState* st,
+    const char absen[MAX_MATKUL][MAX_PERTEMUAN],
+    std::string jadwal[7][MAX_SLOTS],
+    std::string reasons[7][MAX_SLOTS] = nullptr
+) {
+    for (int d = 0; d < 7; d++) {
+        for (int h = 0; h < MAX_SLOTS; h++) {
             jadwal[d][h].clear();
+            if (reasons) reasons[d][h].clear();
+        }
+    }
+    if (!st || st->classEntries.empty()) return;
 
-    std::vector<int> courseOrder;
-    for (int i = 0; i < st->n_courses; i++) courseOrder.push_back(i);
-    std::sort(courseOrder.begin(), courseOrder.end(), [&](int a, int b) {
-        AbsenSimResult ra = simulasiAbsenRow(&absen[a], st->courses[a].planned, st->courses[a].min_pct, 0, 0, 0);
-        AbsenSimResult rb = simulasiAbsenRow(&absen[b], st->courses[b].planned, st->courses[b].min_pct, 0, 0, 0);
-        return ra.max_alpha_left < rb.max_alpha_left;
-    });
+    struct SchedCourse {
+        std::string nama;
+        std::string key;
+        std::vector<ScheduleEntry> lectures;
+        int priority;
+    };
 
-    const int totalSlots = 7 * MAX_SLOTS;
-    int slotIdx = 0;
-    for (int idx : courseOrder) {
-        bool placed = false;
-        for (int tries = 0; tries < totalSlots; tries++) {
-            int pos = (slotIdx * 3 + tries) % totalSlots;
-            int d = (pos / MAX_SLOTS) % 7;
-            int h = pos % MAX_SLOTS;
-            if (!st->classBusy[d][h] && jadwal[d][h].empty()) {
-                jadwal[d][h] = st->courses[idx].nama;
-                placed = true;
+    // Kumpulkan hanya mata kuliah yang benar-benar ada di Jadwal Kuliah user
+    std::vector<SchedCourse> candidates;
+    for (const auto& ce : st->classEntries) {
+        std::string k = toLowerStr(trimStr(ce.course));
+        if (k.empty()) continue;
+        bool found = false;
+        for (auto& sc : candidates) {
+            if (sc.key == k) {
+                sc.lectures.push_back(ce);
+                found = true;
                 break;
             }
         }
-        // Fallback hanya jika seluruh 91 slot benar-benar penuh/sibuk
-        if (!placed) {
-            for (int tries = 0; tries < totalSlots; tries++) {
-                int d = (tries / MAX_SLOTS) % 7;
-                int h = tries % MAX_SLOTS;
-                if (jadwal[d][h].empty()) {
-                    jadwal[d][h] = st->courses[idx].nama;
-                    break;
+        if (!found) {
+            candidates.push_back({ce.course, k, {ce}, 100});
+        }
+    }
+    if (candidates.empty()) return;
+
+    // Hitung mata kuliah yang sudah punya sesi di Jadwal Belajar user & beban harian
+    int dayStudyCount[7] = {0};
+    int dayClassHours[7] = {0};
+    for (int d = 0; d < 7; d++) {
+        for (int h = 0; h < MAX_SLOTS; h++) {
+            if (st->classBusy[d][h]) dayClassHours[d]++;
+        }
+    }
+    std::vector<std::string> alreadyScheduledKeys;
+    for (const auto& se : st->userStudyEntries) {
+        if (se.day >= 0 && se.day < 7) dayStudyCount[se.day]++;
+        std::string k = toLowerStr(trimStr(se.course));
+        if (!k.empty()) alreadyScheduledKeys.push_back(k);
+    }
+
+    // Saring matkul yang belum dijadwalkan di Jadwal Belajar, lalu urutkan prioritasnya
+    std::vector<SchedCourse> toPlan;
+    for (auto& sc : candidates) {
+        bool covered = false;
+        for (const auto& ak : alreadyScheduledKeys) {
+            if (ak == sc.key) { covered = true; break; }
+        }
+        if (covered) continue;
+
+        int ci = findCourseByFieldBinarySearch(st, sc.nama, 2);
+        int prio = 50;
+        if (ci >= 0 && ci < st->n_courses) {
+            AbsenSimResult ra = simulasiAbsenRow(&absen[ci], st->courses[ci].planned, st->courses[ci].min_pct, 0, 0);
+            prio = std::max(0, 20 - ra.max_absent_left) * 5 + st->courses[ci].sks * 3;
+        }
+        for (int ti = 0; ti < st->n_tugas; ti++) {
+            if (!st->tugas[ti].done && toLowerStr(trimStr(st->tugas[ti].course)) == sc.key) {
+                prio += 15;
+            }
+        }
+        sc.priority = prio;
+        toPlan.push_back(sc);
+    }
+    if (toPlan.empty()) return;
+
+    std::sort(toPlan.begin(), toPlan.end(), [](const SchedCourse& a, const SchedCourse& b) {
+        if (a.priority != b.priority) return a.priority > b.priority;
+        return a.nama < b.nama;
+    });
+
+    for (const auto& sc : toPlan) {
+        int bestD = -1, bestH = -1;
+        int bestScore = -1000000;
+        std::string bestReason;
+
+        for (int d = 0; d < 7; d++) {
+            bool hasClassSameDay = false;
+            int maxClassEndSameDay = -1;
+            bool hasClassNextDay = false;
+            bool hasClassPrevDay = false;
+            for (const auto& lec : sc.lectures) {
+                if (lec.day == d) {
+                    hasClassSameDay = true;
+                    if (lec.end_h > maxClassEndSameDay) maxClassEndSameDay = lec.end_h;
+                }
+                if (lec.day == (d + 1) % 7) hasClassNextDay = true;
+                if (lec.day == (d + 6) % 7) hasClassPrevDay = true;
+            }
+
+            for (int h = 0; h < MAX_SLOTS; h++) {
+                // Hard anti-bentrok untuk durasi belajar 1,5 jam (slot h dan h+1 bebas kuliah, bebas belajar user, bebas rekomen lain)
+                if (st->classBusy[d][h] || st->studyBusy[d][h] || !jadwal[d][h].empty()) continue;
+                if (h + 1 < MAX_SLOTS && (st->classBusy[d][h + 1] || st->studyBusy[d][h + 1] || !jadwal[d][h + 1].empty())) continue;
+                if (h > 0 && !jadwal[d][h - 1].empty()) continue;
+
+                int hour = START_HOUR + h;
+                int score = studyHourComfortScore(hour);
+                std::string reason = "Slot luang anti-bentrok";
+
+                if (hasClassNextDay) {
+                    score += 36;
+                    reason = std::string("Persiapan H-1 kuliah ") + DAY_NAMES[(d + 1) % 7];
+                } else if (hasClassSameDay && hour >= maxClassEndSameDay + 1) {
+                    score += 32;
+                    reason = std::string("Review setelah kuliah ") + DAY_NAMES[d];
+                } else if (hasClassPrevDay) {
+                    score += 24;
+                    reason = std::string("Ulasan H+1 kuliah ") + DAY_NAMES[(d + 6) % 7];
+                } else if (dayClassHours[d] == 0) {
+                    score += 18;
+                    reason = "Hari luang tanpa kuliah";
+                } else {
+                    score += 6;
+                }
+
+                // Sebar sesi belajar ke hari yang berbeda & lebih ringan
+                score -= dayStudyCount[d] * 48;
+                score -= dayClassHours[d] * 4;
+
+                // Beri jeda istirahat minimal 1 jam sebelum/sesudah kuliah atau sesi belajar lain
+                if ((h > 0 && st->classBusy[d][h - 1]) || (h + 2 < MAX_SLOTS && st->classBusy[d][h + 2])) {
+                    score -= 14;
+                }
+                if ((h > 0 && st->studyBusy[d][h - 1]) || (h + 2 < MAX_SLOTS && st->studyBusy[d][h + 2])) {
+                    score -= 16;
+                }
+
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestD = d;
+                    bestH = h;
+                    bestReason = reason;
                 }
             }
         }
-        slotIdx++;
+
+        if (bestD >= 0 && bestH >= 0) {
+            jadwal[bestD][bestH] = sc.nama;
+            if (reasons) reasons[bestD][bestH] = bestReason;
+            dayStudyCount[bestD]++;
+        }
     }
 }
 
 // ------------------------------------------------------------------
-// Mode What-If Tunggal (--whatif <tsv> <course_id> <add_h> <add_i> <add_a>)
+// Mode What-If Tunggal (--whatif <tsv> <course_id> <add_h> <add_a> [atau <add_i> <add_a>])
 // ------------------------------------------------------------------
-static int runWhatIfJson(EngineState* st, const std::string& courseKey, int add_h, int add_i, int add_a) {
+static int runWhatIfJson(EngineState* st, const std::string& courseKey, int add_h, int add_a) {
     char absen[MAX_MATKUL][MAX_PERTEMUAN];
     for (int i = 0; i < st->n_courses; i++) {
         for (int p = 0; p < MAX_PERTEMUAN; p++) {
@@ -931,22 +1130,22 @@ static int runWhatIfJson(EngineState* st, const std::string& courseKey, int add_
 
     AbsenSimResult r = simulasiAbsenRow(
         &absen[idx], st->courses[idx].planned, st->courses[idx].min_pct,
-        add_h, add_i, add_a
+        add_h, add_a
     );
     std::cout << "{"
               << "\"ok\":true"
               << ",\"id\":\"" << jsonEscape(st->courses[idx].id) << "\""
               << ",\"nama\":\"" << jsonEscape(st->courses[idx].nama) << "\""
               << ",\"hadir\":" << r.hadir
-              << ",\"sakit\":" << r.sakit
-              << ",\"izin\":" << r.izin
-              << ",\"alpa\":" << r.alpa
+              << ",\"tidak_hadir\":" << r.tidak_hadir
+              << ",\"alpa\":" << r.tidak_hadir
               << ",\"held\":" << r.held
               << ",\"planned\":" << r.planned
-              << ",\"pct\":" << std::fixed << std::setprecision(1) << r.pct
+              << ",\"pct\":" << std::fixed << std::setprecision(1) << finiteOr(r.pct, 0.0)
               << ",\"min_pct\":" << st->courses[idx].min_pct
               << ",\"safe\":" << (r.safe ? "true" : "false")
-              << ",\"max_alpha_left\":" << r.max_alpha_left
+              << ",\"max_absent_left\":" << r.max_absent_left
+              << ",\"max_alpha_left\":" << r.max_absent_left
               << ",\"engine\":\"C++17\""
               << "}\n";
     return 0;
@@ -968,20 +1167,21 @@ static void runFullJson(EngineState* st, const std::string& query) {
         }
     }
 
-    // GPA Optimizer (Rekursif Backtracking)
+    // GPA Optimizer (Rekursif Backtracking — jumlah kombinasi maks N diatur user: 1..100)
     int curGrades[MAX_MATKUL] = {0};
     std::vector<ComboResult> combos;
+    int maxOut = std::max(1, std::min(100, st->max_combos));
     if (st->n_courses > 0) {
         cariKombinasiRekursif(
             st->courses, st->n_courses, 0, skenario,
             st->hist_points, st->hist_sks, st->target_ipk,
-            curGrades, 0.0, 0, 0, combos, 400
+            curGrades, 0.0, 0, 0, combos, std::max(2000, maxOut * 20)
         );
         std::sort(combos.begin(), combos.end(), [](const ComboResult& a, const ComboResult& b) {
             if (a.effort != b.effort) return a.effort < b.effort;
             return a.ipk > b.ipk;
         });
-        if (combos.size() > 6) combos.resize(6);
+        if ((int)combos.size() > maxOut) combos.resize((size_t)maxOut);
     }
 
     // 2. Task Prioritizer (Merge Sort Rekursif + Pointer Swap) + Beban 2D beban2d[7][3]
@@ -989,9 +1189,10 @@ static void runFullJson(EngineState* st, const std::string& query) {
     int beban2d[7][3] = {{0}};
     buildWeeklyLoad2D(st, beban2d);
 
-    // 3. Smart Study & Attendance Scheduler (Array 2D jadwal[7][MAX_SLOTS], mulai 07:00)
+    // 3. Smart Study & Attendance Scheduler (Array 2D jadwal[7][MAX_SLOTS], dinamis dari Jadwal Kuliah & Belajar)
     std::string jadwal[7][MAX_SLOTS];
-    buildStudySchedule(st, absen, jadwal);
+    std::string jadwalReason[7][MAX_SLOTS];
+    buildStudySchedule(st, absen, jadwal, jadwalReason);
 
     // 4. Hell-Week Radar (Array 2D minggu[16][MAX_MATKUL], pakai binarySearchRekursif & skip done)
     int minggu[16][MAX_MATKUL] = {{0}};
@@ -1007,15 +1208,16 @@ static void runFullJson(EngineState* st, const std::string& query) {
         }
     }
 
-    // 5. Doomsday Simulator (Monte Carlo 10.000 iterasi — precompute absensi di luar loop!)
+    // 5. Doomsday Simulator (Monte Carlo 10.000 iterasi — precompute absensi & alokasi heap aman!)
     std::srand(42);
     std::vector<AbsenSimResult> baseAbsen(st->n_courses);
     for (int c = 0; c < st->n_courses; c++) {
-        baseAbsen[c] = simulasiAbsenRow(&absen[c], st->courses[c].planned, st->courses[c].min_pct, 0, 0, 0);
+        baseAbsen[c] = simulasiAbsenRow(&absen[c], st->courses[c].planned, st->courses[c].min_pct, 0, 0);
     }
     std::vector<DoomsdayCourse> doom;
     int allPassCount = 0;
-    static int simMatrix[MAX_SIM][MAX_MATKUL];
+    const size_t nCoursesSz = (size_t)std::max(1, st->n_courses);
+    std::vector<int> simMatrix((size_t)MAX_SIM * nCoursesSz, 0);
     for (int s = 0; s < MAX_SIM; s++) {
         bool allOk = true;
         for (int c = 0; c < st->n_courses; c++) {
@@ -1032,24 +1234,24 @@ static void runFullJson(EngineState* st, const std::string& query) {
                 ? (100.0 * (ar.hadir + extraH) / (double)effPlanned)
                 : 100.0;
             bool pass = (finalRawPct + 1e-9 >= (double)st->courses[c].min_pct);
-            simMatrix[s][c] = pass ? 1 : 0;
+            simMatrix[(size_t)s * nCoursesSz + (size_t)c] = pass ? 1 : 0;
             if (!pass) allOk = false;
         }
         if (allOk) allPassCount++;
     }
     for (int c = 0; c < st->n_courses; c++) {
         int ok = 0;
-        for (int s = 0; s < MAX_SIM; s++) ok += simMatrix[s][c];
+        for (int s = 0; s < MAX_SIM; s++) ok += simMatrix[(size_t)s * nCoursesSz + (size_t)c];
         DoomsdayCourse dc;
         dc.nama = st->courses[c].nama;
-        dc.pass_prob = std::round((100.0 * ok / MAX_SIM) * 10.0) / 10.0;
-        dc.attendance_fail_prob = std::round((100.0 - dc.pass_prob) * 10.0) / 10.0;
+        dc.pass_prob = finiteOr(std::round((100.0 * ok / MAX_SIM) * 10.0) / 10.0, 0.0);
+        dc.attendance_fail_prob = finiteOr(std::round((100.0 - dc.pass_prob) * 10.0) / 10.0, 0.0);
         doom.push_back(dc);
     }
 
-    // 6. Knowledge Graph (Adjacency Matrix 2D simetris + DFS Rekursif + Force-Directed Physics)
-    static double adj[MAX_MATERI][MAX_MATERI];
+    // 6. Knowledge Graph (Adjacency Matrix 2D simetris di heap + DFS Rekursif + Force-Directed Physics)
     int nm = std::min(st->n_materi, MAX_MATERI);
+    std::vector<double> adj((size_t)nm * (size_t)nm, 0.0);
     std::vector<std::vector<std::string>> tokens(nm);
     for (int i = 0; i < nm; i++) {
         std::istringstream iss(st->materi[i].judul + " " + st->materi[i].course);
@@ -1064,7 +1266,7 @@ static void runFullJson(EngineState* st, const std::string& query) {
         tokens[i].erase(std::unique(tokens[i].begin(), tokens[i].end()), tokens[i].end());
     }
     for (int i = 0; i < nm; i++) {
-        adj[i][i] = 0.0;
+        adj[(size_t)i * (size_t)nm + (size_t)i] = 0.0;
         for (int j = i + 1; j < nm; j++) {
             int shared = 0;
             size_t pi = 0, pj = 0;
@@ -1076,8 +1278,8 @@ static void runFullJson(EngineState* st, const std::string& query) {
             int denom = (int)std::max<size_t>(1, std::min(tokens[i].size(), tokens[j].size()));
             double simScore = (double)shared / (double)denom;
             double weight = (shared >= 2 || simScore >= 0.35) ? std::min(1.0, simScore) : 0.0;
-            adj[i][j] = weight;
-            adj[j][i] = weight; // jamin simetris
+            adj[(size_t)i * (size_t)nm + (size_t)j] = weight;
+            adj[(size_t)j * (size_t)nm + (size_t)i] = weight; // jamin simetris
         }
     }
     bool visited[MAX_MATERI] = {false};
@@ -1085,14 +1287,14 @@ static void runFullJson(EngineState* st, const std::string& query) {
     int compCount = 0;
     for (int i = 0; i < nm; i++) {
         if (!visited[i]) {
-            dfsGraphRekursif(i, nm, &adj[0][0], visited, compIds, compCount++);
+            dfsGraphRekursif(i, nm, adj.data(), visited, compIds, compCount++);
         }
     }
     std::vector<GraphNode> nodes(nm);
     for (int i = 0; i < nm; i++) {
         double angle = (nm > 0) ? (6.28318 * i / nm) : 0.0;
         nodes[i] = {i, 240.0 + 160.0 * std::cos(angle), 180.0 + 120.0 * std::sin(angle), 0.0, 0.0, 0};
-        for (int j = 0; j < nm; j++) if (adj[i][j] > 0.15) nodes[i].degree++;
+        for (int j = 0; j < nm; j++) if (adj[(size_t)i * (size_t)nm + (size_t)j] > 0.15) nodes[i].degree++;
     }
     // 25 iterasi force-directed physics via pointer
     for (int it = 0; it < 25; it++) {
@@ -1106,7 +1308,7 @@ static void runFullJson(EngineState* st, const std::string& query) {
                 double rep = 350.0 / (dist * dist);
                 double fx = (dx / dist) * rep;
                 double fy = (dy / dist) * rep;
-                if (adj[i][j] > 0.15) {
+                if (adj[(size_t)i * (size_t)nm + (size_t)j] > 0.15) {
                     double att = (dist - 55.0) * 0.03;
                     fx -= (dx / dist) * att;
                     fy -= (dy / dist) * att;
@@ -1124,25 +1326,25 @@ static void runFullJson(EngineState* st, const std::string& query) {
     std::vector<SearchHit> searchHits = searchMateri(st, query);
 
     // 8. UPI-Hub Wrapped Stats
-    int totSks = 0, totHadir = 0, totHeld = 0, totAlpa = 0;
+    int totSks = 0, totHadir = 0, totHeld = 0, totTidakHadir = 0;
     for (int i = 0; i < st->n_courses; i++) {
         totSks += st->courses[i].sks;
-        totHadir += baseAbsen[i].hadir;
-        totHeld  += baseAbsen[i].held;
-        totAlpa  += baseAbsen[i].alpa;
+        totHadir      += baseAbsen[i].hadir;
+        totHeld       += baseAbsen[i].held;
+        totTidakHadir += baseAbsen[i].tidak_hadir;
     }
     double overallAttend = totHeld > 0 ? (100.0 * totHadir / totHeld) : 100.0;
     std::string persona = "Steady Scholar";
-    if (overallAttend >= 95.0) persona = "Absensi Sultan (Anti-Bolos)";
-    else if (totAlpa >= 3)     persona = "Survivor Zona 75%";
-    else if (st->n_materi >= 60) persona = "Kolektor Materi SPOT";
+    if (totHeld > 0 && overallAttend >= 95.0) persona = "Absensi Sultan (Anti-Bolos)";
+    else if (totTidakHadir >= 3)              persona = "Survivor Zona 75%";
+    else if (st->n_materi >= 60)              persona = "Kolektor Materi SPOT";
 
     // Output JSON
     std::cout << "{\n";
     std::cout << "  \"engine\": \"C++17 Core Engine\",\n";
     std::cout << "  \"gpa_combos\": [\n";
     for (size_t i = 0; i < combos.size(); i++) {
-        std::cout << "    {\"ipk\": " << std::fixed << std::setprecision(2) << combos[i].ipk
+        std::cout << "    {\"ipk\": " << std::fixed << std::setprecision(2) << finiteOr(combos[i].ipk, 0.0)
                   << ", \"effort\": " << combos[i].effort << ", \"grades\": [";
         for (int c = 0; c < st->n_courses; c++) {
             std::cout << "\"" << GRADE_NAMES[combos[i].grades[c]] << "\"" << (c + 1 < st->n_courses ? "," : "");
@@ -1156,12 +1358,13 @@ static void runFullJson(EngineState* st, const std::string& query) {
         GradeBreakdownOut gb = hitungBreakdownNilai(&st->courses[i]);
         std::cout << "    {\"nama\": \"" << jsonEscape(st->courses[i].nama) << "\""
                   << ", \"projected\": \"" << gb.projected_grade << "\""
-                  << ", \"need_A\": " << std::fixed << std::setprecision(1) << gb.needed_uas_A
-                  << ", \"need_AB\": " << gb.needed_uas_AB
-                  << ", \"need_B\": " << gb.needed_uas_B
-                  << ", \"need_BC\": " << gb.needed_uas_BC
-                  << ", \"need_C\": " << gb.needed_uas_C
-                  << ", \"bobot\": [" << gb.bobot[0] << "," << gb.bobot[1] << "," << gb.bobot[2] << "," << gb.bobot[3] << "]}"
+                  << ", \"need_A\": " << std::fixed << std::setprecision(1) << finiteOr(gb.needed_uas_A, 0.0)
+                  << ", \"need_AB\": " << finiteOr(gb.needed_uas_AB, 0.0)
+                  << ", \"need_B\": " << finiteOr(gb.needed_uas_B, 0.0)
+                  << ", \"need_BC\": " << finiteOr(gb.needed_uas_BC, 0.0)
+                  << ", \"need_C\": " << finiteOr(gb.needed_uas_C, 0.0)
+                  << ", \"bobot\": [" << finiteOr(gb.bobot[0], 0.0) << "," << finiteOr(gb.bobot[1], 0.0)
+                  << "," << finiteOr(gb.bobot[2], 0.0) << "," << finiteOr(gb.bobot[3], 0.0) << "]}"
                   << (i + 1 < st->n_courses ? "," : "") << "\n";
     }
     std::cout << "  ],\n";
@@ -1171,7 +1374,7 @@ static void runFullJson(EngineState* st, const std::string& query) {
         std::cout << "    {\"id\": \"" << jsonEscape(st->tugas[i].id) << "\""
                   << ", \"judul\": \"" << jsonEscape(st->tugas[i].judul) << "\""
                   << ", \"course\": \"" << jsonEscape(st->tugas[i].course) << "\""
-                  << ", \"score\": " << std::fixed << std::setprecision(1) << st->tugas[i].priority_score
+                  << ", \"score\": " << std::fixed << std::setprecision(1) << finiteOr(st->tugas[i].priority_score, 0.0)
                   << ", \"done\": " << (st->tugas[i].done ? "true" : "false") << "}"
                   << (i + 1 < st->n_tugas ? "," : "") << "\n";
     }
@@ -1198,7 +1401,8 @@ static void runFullJson(EngineState* st, const std::string& query) {
                 firstSched = false;
                 std::cout << "    {\"day\": \"" << DAY_NAMES[d] << "\", \"slot\": \""
                           << (START_HOUR + h) << ":00\", \"course\": \""
-                          << jsonEscape(jadwal[d][h]) << "\"}";
+                          << jsonEscape(jadwal[d][h]) << "\", \"reason\": \""
+                          << jsonEscape(jadwalReason[d][h]) << "\"}";
             }
         }
     }
@@ -1213,10 +1417,10 @@ static void runFullJson(EngineState* st, const std::string& query) {
     std::cout << "],\n";
 
     std::cout << "  \"doomsday\": {\"overall_pass_pct\": " << std::fixed << std::setprecision(1)
-              << (100.0 * allPassCount / MAX_SIM) << ", \"courses\": [\n";
+              << finiteOr(100.0 * allPassCount / MAX_SIM, 0.0) << ", \"courses\": [\n";
     for (size_t i = 0; i < doom.size(); i++) {
-        std::cout << "    {\"nama\": \"" << jsonEscape(doom[i].nama) << "\", \"pass_pct\": " << doom[i].pass_prob
-                  << ", \"fail_pct\": " << doom[i].attendance_fail_prob << "}"
+        std::cout << "    {\"nama\": \"" << jsonEscape(doom[i].nama) << "\", \"pass_pct\": " << finiteOr(doom[i].pass_prob, 0.0)
+                  << ", \"fail_pct\": " << finiteOr(doom[i].attendance_fail_prob, 0.0) << "}"
                   << (i + 1 < doom.size() ? "," : "") << "\n";
     }
     std::cout << "  ]},\n";
@@ -1227,8 +1431,8 @@ static void runFullJson(EngineState* st, const std::string& query) {
                   << ", \"label\": \"" << jsonEscape(utf8Truncate(st->materi[i].judul, 48)) << "\""
                   << ", \"course\": \"" << jsonEscape(st->materi[i].course) << "\""
                   << ", \"url\": \"" << jsonEscape(st->materi[i].url) << "\""
-                  << ", \"x\": " << std::fixed << std::setprecision(1) << nodes[i].x
-                  << ", \"y\": " << nodes[i].y
+                  << ", \"x\": " << std::fixed << std::setprecision(1) << finiteOr(nodes[i].x, 240.0)
+                  << ", \"y\": " << finiteOr(nodes[i].y, 180.0)
                   << ", \"comp\": " << compIds[i]
                   << ", \"degree\": " << nodes[i].degree << "}"
                   << (i + 1 < nm ? "," : "") << "\n";
@@ -1237,11 +1441,12 @@ static void runFullJson(EngineState* st, const std::string& query) {
     bool firstEdge = true;
     for (int i = 0; i < nm; i++) {
         for (int j = i + 1; j < nm; j++) {
-            if (adj[i][j] > 0.15) {
+            double w = adj[(size_t)i * (size_t)nm + (size_t)j];
+            if (w > 0.15) {
                 if (!firstEdge) std::cout << ",\n";
                 firstEdge = false;
                 std::cout << "    {\"a\": " << i << ", \"b\": " << j << ", \"w\": "
-                          << std::fixed << std::setprecision(2) << adj[i][j] << "}";
+                          << std::fixed << std::setprecision(2) << finiteOr(w, 0.0) << "}";
             }
         }
     }
@@ -1266,8 +1471,10 @@ static void runFullJson(EngineState* st, const std::string& query) {
               << "    \"total_courses\": " << st->n_courses << ",\n"
               << "    \"total_sks\": " << totSks << ",\n"
               << "    \"total_materi\": " << st->n_materi << ",\n"
-              << "    \"attendance_pct\": " << std::fixed << std::setprecision(1) << overallAttend << ",\n"
-              << "    \"total_alpa\": " << totAlpa << ",\n"
+              << "    \"tot_held\": " << totHeld << ",\n"
+              << "    \"attendance_pct\": " << std::fixed << std::setprecision(1) << finiteOr(overallAttend, 0.0) << ",\n"
+              << "    \"total_tidak_hadir\": " << totTidakHadir << ",\n"
+              << "    \"total_alpa\": " << totTidakHadir << ",\n"
               << "    \"persona\": \"" << jsonEscape(persona) << "\"\n"
               << "  }\n";
     std::cout << "}\n";
@@ -1293,15 +1500,16 @@ static void loadDemoData(EngineState* st) {
         c->sks = sks; c->min_pct = minPct; c->planned = planned;
         c->grade = "";
         for (int i = 0; i < MAX_PERTEMUAN; i++) {
-            c->meetings[i] = (i < (int)mt.size() && mt[i] != '_') ? mt[i] : '-';
+            char rawCh = (i < (int)mt.size() && mt[i] != '_') ? mt[i] : '-';
+            c->meetings[i] = normalizeMeetingChar(rawCh);
         }
         c->komponen[0] = k0; c->komponen[1] = k1; c->komponen[2] = k2; c->komponen[3] = k3;
         c->bobot[0] = 10.0; c->bobot[1] = 25.0; c->bobot[2] = 30.0; c->bobot[3] = 35.0;
     };
 
     addCourse("demo_1", "TR200", "PEMROGRAMAN DASAR",              4, 75, 16, "hhhhhhhhhh______", 95, 88, 84, 0);
-    addCourse("demo_2", "TR102", "MATEMATIKA DISKRIT",             4, 75, 16, "hhhhhhhhhsa_____", 88, 82, 76, 0);
-    addCourse("demo_3", "TR101", "FISIKA",                         3, 75, 15, "hhhhhhhhhsaa___",  80, 78, 72, 0);
+    addCourse("demo_2", "TR102", "MATEMATIKA DISKRIT",             4, 75, 16, "hhhhhhhhhaa_____", 88, 82, 76, 0);
+    addCourse("demo_3", "TR101", "FISIKA",                         3, 75, 15, "hhhhhhhhhaaa___",  80, 78, 72, 0);
     addCourse("demo_4", "PT400", "KETERAMPILAN BERBAHASA INGGRIS", 3, 75, 16, "hhhhhhhhhh______", 90, 84, 80, 0);
     addCourse("demo_5", "KU100", "PENDIDIKAN AGAMA ISLAM",         2, 75, 16, "hhhhhhhhhh______", 92, 85, 80, 0);
     addCourse("demo_6", "KU110", "PENDIDIKAN PANCASILA",           2, 75, 16, "hhhhhhhhh_______", 89, 83, 78, 0);
@@ -1344,6 +1552,9 @@ static void loadDemoData(EngineState* st) {
     st->classBusy[0][0] = true; st->classBusy[0][1] = true; st->classBusy[0][2] = true; // Senin 07:00-10:00 (Matdis)
     st->classBusy[0][3] = true; st->classBusy[0][4] = true;                             // Senin 10:00-12:00 (Pancasila)
     st->classBusy[3][2] = true; st->classBusy[3][3] = true; st->classBusy[3][4] = true; // Kamis 09:00-12:00 (Pemdas)
+    st->classEntries.push_back({0, 7, 10, "MATEMATIKA DISKRIT"});
+    st->classEntries.push_back({0, 10, 12, "PENDIDIKAN PANCASILA"});
+    st->classEntries.push_back({3, 9, 12, "PEMROGRAMAN DASAR"});
 }
 
 // ------------------------------------------------------------------
@@ -1400,7 +1611,7 @@ static void printCourseList(const EngineState* st) {
     char absen[MAX_MATKUL][MAX_PERTEMUAN];
     for (int i = 0; i < st->n_courses; i++) {
         for (int p = 0; p < MAX_PERTEMUAN; p++) absen[i][p] = st->courses[i].meetings[p];
-        AbsenSimResult ar = simulasiAbsenRow(&absen[i], st->courses[i].planned, st->courses[i].min_pct, 0, 0, 0);
+        AbsenSimResult ar = simulasiAbsenRow(&absen[i], st->courses[i].planned, st->courses[i].min_pct, 0, 0);
         std::cout << "  " << std::setw(2) << (i + 1) << " | "
                   << std::left << std::setw(6) << st->courses[i].kode << " | "
                   << std::setw(32) << utf8Truncate(st->courses[i].nama, 32) << " | "
@@ -1473,6 +1684,9 @@ static void runInteractiveCli(EngineState* st) {
             case 1: {
                 double target = st->target_ipk;
                 if (!readDoubleSafe("Target IPK (contoh 3.50): ", target)) { choice = 0; break; }
+                int maxN = st->max_combos;
+                if (!readIntSafe("Jumlah maksimal kombinasi N (1-100, contoh 10): ", maxN)) { choice = 0; break; }
+                maxN = std::max(1, std::min(100, maxN));
                 double skenario[MAX_MATKUL][7];
                 for (int i = 0; i < st->n_courses; i++)
                     for (int g = 0; g < 7; g++)
@@ -1481,13 +1695,13 @@ static void runInteractiveCli(EngineState* st) {
                 std::vector<ComboResult> res;
                 cariKombinasiRekursif(
                     st->courses, st->n_courses, 0, skenario,
-                    st->hist_points, st->hist_sks, target, cg, 0.0, 0, 0, res, 400
+                    st->hist_points, st->hist_sks, target, cg, 0.0, 0, 0, res, std::max(2000, maxN * 20)
                 );
                 std::sort(res.begin(), res.end(), [](const ComboResult& a, const ComboResult& b) {
                     if (a.effort != b.effort) return a.effort < b.effort;
                     return a.ipk > b.ipk;
                 });
-                if (res.size() > 5) res.resize(5);
+                if ((int)res.size() > maxN) res.resize((size_t)maxN);
 
                 if (res.empty()) {
                     std::cout << "\n  [!] Tidak ada kombinasi nilai yang mencapai IPK "
@@ -1584,10 +1798,9 @@ static void runInteractiveCli(EngineState* st) {
             case 4: {
                 int idx = pickCourseInteractive(st, "Pilih matkul untuk simulasi absen");
                 if (idx < 0) break;
-                int addH = 0, addI = 0, addA = 0;
+                int addH = 0, addA = 0;
                 if (!readIntSafe("Tambahan Hadir (+H, >=0): ", addH)) { choice = 0; break; }
-                if (!readIntSafe("Tambahan Izin  (+I, >=0): ", addI)) { choice = 0; break; }
-                if (!readIntSafe("Tambahan Alpa  (+A, >=0): ", addA)) { choice = 0; break; }
+                if (!readIntSafe("Tambahan Tidak Hadir (+TH, >=0): ", addA)) { choice = 0; break; }
 
                 char absen[MAX_MATKUL][MAX_PERTEMUAN];
                 for (int i = 0; i < st->n_courses; i++)
@@ -1596,19 +1809,18 @@ static void runInteractiveCli(EngineState* st) {
 
                 AbsenSimResult r = simulasiAbsenRow(
                     &absen[idx], st->courses[idx].planned, st->courses[idx].min_pct,
-                    addH, addI, addA
+                    addH, addA
                 );
                 std::cout << "\n  === HASIL SIMULASI ABSEN WHAT-IF (simulasiAbsenRow) ===\n"
-                          << "  Mata Kuliah     : " << st->courses[idx].kode << " - " << st->courses[idx].nama << "\n"
-                          << "  Skenario        : +" << std::max(0, addH) << "H, +"
-                          << std::max(0, addI) << "I, +" << std::max(0, addA) << "A\n"
-                          << "  Rincian         : Hadir=" << r.hadir << " | Sakit=" << r.sakit
-                          << " | Izin=" << r.izin << " | Alpa=" << r.alpa << "\n"
-                          << "  Terlaksana      : " << r.held << " / " << r.planned << " pertemuan\n"
-                          << "  Persentase      : " << std::fixed << std::setprecision(1) << r.pct
+                          << "  Mata Kuliah            : " << st->courses[idx].kode << " - " << st->courses[idx].nama << "\n"
+                          << "  Skenario               : +" << std::max(0, addH) << " Hadir, +"
+                          << std::max(0, addA) << " Tidak Hadir\n"
+                          << "  Rincian                : Hadir=" << r.hadir << " | Tidak Hadir=" << r.tidak_hadir << "\n"
+                          << "  Terlaksana             : " << r.held << " / " << r.planned << " pertemuan\n"
+                          << "  Persentase             : " << std::fixed << std::setprecision(1) << r.pct
                           << "% (Batas min " << st->courses[idx].min_pct << "%)\n"
-                          << "  Status          : " << (r.safe ? "AMAN (Memenuhi syarat UAS)" : "BAHAYA (Di bawah batas minimum!)") << "\n"
-                          << "  Sisa Jatah Alpa : " << r.max_alpha_left << "x lagi\n";
+                          << "  Status                 : " << (r.safe ? "AMAN (Memenuhi syarat UAS)" : "BAHAYA (Di bawah batas minimum!)") << "\n"
+                          << "  Sisa Jatah Tidak Hadir : " << r.max_absent_left << "x lagi\n";
                 break;
             }
             case 5: {
@@ -1669,8 +1881,8 @@ int main(int argc, char** argv) {
     }
 
     if (argc >= 2 && std::string(argv[1]) == "--whatif") {
-        if (argc < 7) {
-            std::cerr << "Error: penggunaan: engine.exe --whatif <file.tsv> <course_id> <add_h> <add_i> <add_a>\n";
+        if (argc < 6) {
+            std::cerr << "Error: penggunaan: engine.exe --whatif <file.tsv> <course_id> <add_h> <add_a>\n";
             return 1;
         }
         if (!loadInputFile(argv[2], st.get())) {
@@ -1678,9 +1890,15 @@ int main(int argc, char** argv) {
             return 1;
         }
         int addH = std::max(0, std::atoi(argv[4]));
-        int addI = std::max(0, std::atoi(argv[5]));
-        int addA = std::max(0, std::atoi(argv[6]));
-        return runWhatIfJson(st.get(), argv[3], addH, addI, addA);
+        int addA = 0;
+        if (argc >= 7) {
+            // Kompatibilitas 5 argumen lama (<add_h> <add_i> <add_a>): gabungkan add_i ke add_a
+            int addI = std::max(0, std::atoi(argv[5]));
+            addA = addI + std::max(0, std::atoi(argv[6]));
+        } else {
+            addA = std::max(0, std::atoi(argv[5]));
+        }
+        return runWhatIfJson(st.get(), argv[3], addH, addA);
     }
 
     if (argc >= 2) {

@@ -212,18 +212,40 @@ def _purge_demo_data(st: dict) -> bool:
     return changed
 
 
-def _fetched_materi_pairs(pages: dict) -> set:
-    """Kembalikan himpunan pasangan (cid, tid) yang halaman materinya benar-benar berhasil ditarik."""
+def _parse_topic_key(key) -> tuple:
+    if isinstance(key, (tuple, list)) and len(key) >= 2:
+        return str(key[0]).strip(), str(key[1]).strip()
+    if isinstance(key, str) and "|" in key:
+        cid, tid = key.split("|", 1)
+        return cid.strip(), tid.strip()
+    return "", ""
+
+
+def _fetched_tugas_topics(pages: dict) -> set:
+    """Kembalikan himpunan pasangan (cid, tid) yang HTML tugasnya non-kosong & valid halaman SPOT."""
     pairs = set()
     for key, tdata in (pages.get("topics") or {}).items():
-        if not isinstance(tdata, dict) or not tdata.get("materi"):
+        if not isinstance(tdata, dict):
             continue
-        if isinstance(key, (tuple, list)) and len(key) >= 2:
-            cid, tid = str(key[0]).strip(), str(key[1]).strip()
-        elif isinstance(key, str) and "|" in key:
-            cid, tid = (p.strip() for p in key.split("|", 1))
-        else:
-            cid, tid = "", ""
+        thtml = tdata.get("tugas") or ""
+        if not spot_parse.is_valid_spot_tugas_html(thtml):
+            continue
+        cid, tid = _parse_topic_key(key)
+        if cid and tid:
+            pairs.add((cid, tid))
+    return pairs
+
+
+def _fetched_materi_pairs(pages: dict) -> set:
+    """Kembalikan himpunan pasangan (cid, tid) yang halaman materinya sah SPOT (bukan error/maintenance/login)."""
+    pairs = set()
+    for key, tdata in (pages.get("topics") or {}).items():
+        if not isinstance(tdata, dict):
+            continue
+        mhtml = tdata.get("materi") or ""
+        if not spot_parse.is_valid_spot_materi_html(mhtml):
+            continue
+        cid, tid = _parse_topic_key(key)
         if cid and tid:
             pairs.add((cid, tid))
     return pairs
@@ -450,6 +472,7 @@ class SpotSyncSession:
             return {"ok": False, "error": "no session"}
         pages = sess["pages"]
         pages["skipped_topics"] = {tuple(x) for x in sess.get("skipped", [])}
+        pages["fetched_tugas_topics"] = _fetched_tugas_topics(pages)
 
         prev_user = sess.get("initial_user") or "default"
         mhs_html = pages.get("mhs") or ""

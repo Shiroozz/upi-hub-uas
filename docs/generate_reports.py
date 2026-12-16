@@ -128,7 +128,7 @@ def build_formal(out_path: str) -> None:
     b = PdfBuilder("#D1381B")
     b.add_title(
         "UPI-Hub — Asisten Akademik & Analitik Studi Mahasiswa",
-        "Aplikasi Desktop Native Windows (v1.0.1) Berbasis Python (PySide6) dan C++17 untuk Mahasiswa UPI",
+        "Aplikasi Desktop Native Windows (v1.0.2) Berbasis Python (PySide6) dan C++17 untuk Mahasiswa UPI",
     )
     b.add_h2("1. Pengenalan & Tujuan Sistem")
     b.add_p(
@@ -137,29 +137,29 @@ def build_formal(out_path: str) -> None:
         "100% menggunakan bahasa pemrograman Python (PySide6 Qt6 untuk antarmuka desktop native) dan "
         "C++17 (engine.exe untuk komputasi algoritma inti) tanpa menggunakan HTML, CSS, ataupun JavaScript."
     )
-    b.add_h2("2. Rincian Fitur Utama (v1.0.1)")
+    b.add_h2("2. Rincian Fitur Utama (v1.0.2)")
     b.add_table(
         ["Modul / Fitur", "Deskripsi Fungsional"],
         [
-            ["Tugas Kuliah & Tugas Manual", "Menampilkan daftar tugas terurut berdasarkan tenggat terdekat, dukungan penambahan/penghapusan tugas manual yang terlindungi saat sinkron SPOT, pengarsipan otomatis, serta notifikasi tray <= 24 jam."],
-            ["Absensi & Penguncian SPOT", "Menghitung persentase kehadiran dan sisa jatah alpa. Pertemuan yang telah diisi resmi dosen di SPOT dikunci otomatis; pertemuan kosong tetap dapat dicatat manual."],
+            ["Tugas Kuliah & Tugas Manual", "Menampilkan daftar tugas terurut berdasarkan tenggat terdekat, dukungan penambahan/penghapusan tugas manual lengkap dengan deskripsi/catatan, link pengumpulan (Buka Link), & estimasi pengerjaan, pengarsipan otomatis, serta notifikasi tray <= 24 jam."],
+            ["Tracker Absensi 16 Pertemuan", "Menampilkan 16 kotak pertemuan (Hadir / Tidak Hadir / Belum) yang terisi awal dari SPOT dan bebas diklik sebagai tracker pribadi (tersedia tombol Sesuai Scan SPOT), dengan sisa jatah tidak hadir konsisten dan warna badge berbasis persentase."],
             ["Projector IPK & Riwayat IPS", "Menghitung IPS dan IPK kumulatif skala UPI (A=4.0 hingga E=0.0), input riwayat semester berbasis IPS + SKS (hitung mutu otomatis), serta kebutuhan rata-rata bobot pada sisa SKS."],
-            ["Radar Akademik & Jadwal Hari Ini", "Menampilkan kartu Jadwal Kuliah Hari Ini / Kelas Berikutnya, ringkasan semester, estimasi peluang lulus (10.000x Monte Carlo), prioritas tugas (Merge Sort C++), dan jadwal SIAK anti-bentrok."],
-            ["GPA Optimizer & Bobot Custom", "Mencari kombinasi nilai huruf paling realistis (backtracking rekursif) dan menghitung skor minimal UAS dengan bobot komponen Absen/Tugas/UTS/UAS yang dapat diubah per mata kuliah."],
-            ["Simulasi Aman Bolos (What-If)", "Menguji skenario tambahan Hadir, Izin, atau Alpa tanpa mengubah data absensi asli."],
-            ["Knowledge Graph & Cari Materi", "Memetakan keterkaitan materi lintas seluruh mata kuliah dengan QPainter serta pencarian multi-kata toleran typo (Levenshtein Distance) beserta cuplikan konteks berhighlight."],
-            ["Konverter PDF & Sinkronisasi", "Mengonversi gambar (di background thread) atau teks/kode ke PDF lokal dengan pilihan font Helvetica/Courier/Times (8–24 pt) & ukuran kertas A4/Letter/F4, auto-login DPAPI, serta bilah status sync dengan tombol Batal."],
+            ["Radar Akademik, Jadwal Kuliah & Belajar", "Menampilkan kartu Jadwal Kuliah Hari Ini / Kelas Berikutnya, ringkasan semester, estimasi peluang lulus (10.000x Monte Carlo), prioritas tugas (Merge Sort C++), pengaturan Jadwal Kuliah (dropdown matkul SPOT/custom + ruang), serta Jadwal Belajar mandiri dengan deteksi bentrok dan rekomendasi slot dinamis C++ anti-bentrok 1-klik."],
+            ["GPA Optimizer Dinamis (N) & UAS", "Mencari kombinasi nilai huruf paling realistis (backtracking rekursif) dengan batas jumlah kombinasi N (1–100) yang dapat diatur sendiri, kolom tabel terurut dari SKS terkecil, serta kalkulator minimal skor UAS dengan bobot Absen/Tugas/UTS/UAS custom."],
+            ["Knowledge Graph & Materi Pintar", "Memetakan keterkaitan materi lintas seluruh mata kuliah dengan QPainter (klik area kosong/Esc untuk lepas fokus & chip matkul responsif fullscreen) serta pencarian multi-kata toleran typo (Levenshtein Distance) langsung di tab Materi dengan badge Cocok/Mendekati dan cuplikan konteks berhighlight."],
+            ["Unduhan & Reset Akun Fresh", "Konfirmasi sebelum mengunduh materi dan dialog pilih folder simpan (Save As), pencatatan riwayat berkas di tab Unduhan (nama file, path lokal, sumber, Buka File/Folder/Sumber), serta tombol Hapus Data Akun (Reset Fresh) di tab Akun."],
+            ["Konverter PDF & Sinkronisasi", "Mengonversi gambar (background thread) atau teks/kode ke PDF lokal lengkap dengan Pratinjau Langsung (Live Preview), pilihan font Helvetica/Courier/Times (8–24 pt) & kertas A4/Letter/F4, auto-login DPAPI, routing tautan eksternal (Google Drive, YouTube, Zoom, dll.) otomatis ke browser default (Chrome/Edge) tanpa menimpa SPOT/SIAK, Smart Back, tombol Reset sesi portal (jika macet/404), tombol Restart Aplikasi, serta bilah status sync dengan tombol Batal."],
         ],
     )
     b.add_h2("3. Arsitektur 2-Lapis & Keamanan")
     b.add_bullets([
-        "Lapisan Antarmuka (app.py + ui_qt/): Widget desktop native PySide6 dengan rail navigasi bulat QPainter, canvas Knowledge Graph interaktif, Command Palette (Ctrl+K / Alt+U), dan QWebEngineView khusus portal SIAK/SPOT.",
+        "Lapisan Antarmuka (app.py + ui_qt/): Widget desktop native PySide6 dengan rail navigasi bulat QPainter (Dash, SIAK, SPOT, Sync, Back, Reset, Akun), canvas Knowledge Graph interaktif, Command Palette (Ctrl+K / Alt+U), dan QWebEngineView khusus portal SIAK/SPOT.",
         "Lapisan Komputasi (engine.exe — C++17): Memproses seluruh algoritma inti (Backtracking Rekursif, Monte Carlo, Merge Sort, DFS Graf, Levenshtein Distance multi-kata, Array 2D jadwal[7][13] & absen[N][16]).",
         "Enkripsi Kredensial: NIM dan kata sandi SSO dienkripsi memakai Windows DPAPI (CryptProtectData) dan disimpan lokal di %APPDATA%\\upi-hub.",
     ])
     b.add_h2("4. Instalasi & Cara Menjalankan")
     b.add_bullets([
-        "Jalur 1 — Pengguna Akhir (Installer Windows): Unduh UPI-Hub-Setup-1.0.1.exe dari halaman GitHub Releases lalu jalankan installer. Jika muncul peringatan Windows protected your PC (SmartScreen), klik More info lalu Run anyway. Setelah selesai, buka UPI-Hub dari Start Menu atau Desktop tanpa perlu memasang Python atau C++.",
+        "Jalur 1 — Pengguna Akhir (Installer Windows & Auto-Update): Unduh UPI-Hub-Setup-1.0.2.exe dari halaman GitHub Releases lalu jalankan installer. Jika UPI-Hub versi sebelumnya sudah terpasang, installer otomatis mendeteksi dan memperbarui aplikasi secara langsung tanpa menghapus data lokal di %APPDATA%\\upi-hub. Jika muncul peringatan Windows protected your PC (SmartScreen), klik More info lalu Run anyway.",
         "Jalur 2 — Pengembang (Dari Source Code): Siapkan Windows 10/11 (64-bit), Python 3.10+, jalankan pip install -r requirements.txt, siapkan MSVC Build Tools (atau MinGW g++), lalu jalankan build.bat diikuti run.bat.",
     ])
     b.save(out_path)
@@ -169,7 +169,7 @@ def build_eli5(out_path: str) -> None:
     b = PdfBuilder("#F05228")
     b.add_title(
         "Panduan Penggunaan UPI-Hub",
-        "Mengenal cara kerja asisten kuliah pribadi Anda (v1.0.1) — ringkas, santai, dan mudah dipahami.",
+        "Mengenal cara kerja asisten kuliah pribadi Anda (v1.0.2) — ringkas, santai, dan mudah dipahami.",
     )
     b.add_h2("1. Apa Itu UPI-Hub?")
     b.add_p(
@@ -179,12 +179,13 @@ def build_eli5(out_path: str) -> None:
     )
     b.add_h2("2. Fitur yang Bisa Langsung Dipakai")
     b.add_bullets([
-        "Jadwal Hari Ini & Anti-Bentrok: Langsung lihat kelas yang sedang berlangsung atau kelas berikutnya di Radar Akademik, plus saran jam belajar yang tidak menabrak jadwal SIAK.",
+        "Jadwal Hari Ini, Jadwal Kuliah & Jadwal Belajar: Atur Jadwal Kuliah cukup pilih matkul dari dropdown SPOT (atau ketik matkul lain) + ruang, lalu susun Jadwal Belajar Anda sendiri lengkap dengan penanda bentrok dan saran slot anti-bentrok 1-klik.",
         "Tugas SPOT & Tugas Manual: Semua tugas belum selesai diurutkan dari tenggat terdekat; Anda juga bisa menambah catatan tugas manual sendiri tanpa hilang saat sinkron SPOT.",
-        "Absensi Aman & Simulasi Bolos: Pertemuan yang sudah diisi dosen di SPOT otomatis terkunci, pertemuan kosong bisa dicatat manual, dan simulasi What-If menguji skenario izin/alpa tanpa mengubah data asli.",
+        "Tracker Absensi Pribadi (16 Pertemuan): Semua matkul tampil lengkap 16 kotak pertemuan—data awal otomatis ditarik dari SPOT, bebas diklik kapan saja untuk tracking pribadi (Hadir / Tidak Hadir / Belum), sisa jatah tidak hadir hanya berkurang saat ada Tidak Hadir, dan warna status murni mengikuti persentase kehadiran.",
         "Projector IPK & Kalkulator UAS: Masukkan riwayat semester cukup dengan IPS + SKS (mutu dihitung otomatis), lalu atur bobot nilai (Absen/Tugas/UTS/UAS) per matkul untuk cek minimal skor UAS.",
-        "Cari Materi & Konverter PDF: Ketik topik multi-kata (meski typo) untuk menemukan materi dengan highlight konteks, atau ubah gambar/teks ke PDF (mendukung font Times dan kertas F4).",
-        "Sinkronisasi Nyaman: Auto-login SPOT/SIAK dengan enkripsi DPAPI, dilengkapi bilah status sync dan tombol Batal di bagian bawah jendela.",
+        "Materi Pintar & Konverter PDF: Ketik topik multi-kata langsung di tab Materi (meski typo) dengan label Cocok/Mendekati & highlight konteks, atau ubah gambar/teks ke PDF lengkap dengan Pratinjau Langsung (Live Preview) sebelum disimpan (mendukung font Times dan kertas F4).",
+        "Unduhan Materi Teratur & Reset Akun Fresh: Setiap unduhan dari SPOT/SIAK selalu minta konfirmasi + pilih folder simpan, otomatis tercatat di tab Unduhan (nama file, lokasi, sumber), dan tab Akun menyediakan tombol Hapus Data Akun (Reset Fresh) untuk mengembalikan aplikasi seperti baru.",
+        "Sinkronisasi, Tautan Eksternal & Reset Sesi: Auto-login DPAPI, tautan eksternal (Google Drive, YouTube, dll.) otomatis dibuka di browser default (Chrome/Edge) agar SPOT/SIAK tidak ketimpa, tombol Back pintar, Reset sesi (> reset), Restart Aplikasi, & bilah sync dengan tombol Batal.",
     ])
     b.add_h2("3. Pertanyaan Umum (FAQ)")
     b.add_bullets([
@@ -194,7 +195,7 @@ def build_eli5(out_path: str) -> None:
     ])
     b.add_h2("4. Cara Memasang & Menjalankan")
     b.add_bullets([
-        "Pengguna Akhir (Installer Windows — Paling Praktis): Unduh UPI-Hub-Setup-1.0.1.exe dari halaman GitHub Releases lalu jalankan. Bila Windows menampilkan layar biru Windows protected your PC (SmartScreen), klik More info lalu Run anyway. Setelah terpasang, buka UPI-Hub dari Start Menu atau ikon Desktop — tidak perlu install Python atau C++.",
+        "Pengguna Akhir (Installer Windows & Auto-Update): Unduh UPI-Hub-Setup-1.0.2.exe dari halaman GitHub Releases lalu jalankan. Jika UPI-Hub sudah terpasang sebelumnya, installer otomatis memperbarui ke v1.0.2 tanpa menghapus data lokal Anda. Bila muncul layar Windows protected your PC (SmartScreen), klik More info lalu Run anyway.",
         "Pengembang (Dari Source Code): Pastikan Python 3.10+ terpasang, jalankan pip install -r requirements.txt, siapkan MSVC Build Tools (atau MinGW g++), jalankan build.bat sekali, lalu klik dua kali run.bat.",
     ])
     b.save(out_path)
@@ -204,7 +205,7 @@ def build_ste100(out_path: str) -> None:
     b = PdfBuilder("#007CC3")
     b.add_title(
         "Panduan Operasional UPI-Hub",
-        "Instruksi ringkas, jelas, dan langsung untuk mengoperasikan aplikasi UPI-Hub v1.0.1.",
+        "Instruksi ringkas, jelas, dan langsung untuk mengoperasikan aplikasi UPI-Hub v1.0.2.",
     )
     b.add_h2("1. Tujuan Aplikasi")
     b.add_p(
@@ -216,20 +217,20 @@ def build_ste100(out_path: str) -> None:
         ["Nama Fitur", "Fungsi Utama"],
         [
             ["Tugas", "Menampilkan tugas SPOT berdasarkan batas waktu terdekat serta menambah atau menghapus tugas manual."],
-            ["Absensi", "Menampilkan persentase hadir per mata kuliah. Data resmi dari SPOT terkunci otomatis."],
-            ["Radar Akademik", "Menampilkan Jadwal Kuliah Hari Ini, ringkasan semester, peluang lulus, prioritas tugas, jadwal SIAK, dan saran jam belajar."],
+            ["Absensi", "Menampilkan tracker 16 pertemuan (Hadir / Tidak Hadir / Belum) terisi awal dari SPOT, bebas diedit, dengan warna status berbasis persentase."],
+            ["Radar Akademik", "Menampilkan Jadwal Kuliah Hari Ini, ringkasan semester, peluang lulus, prioritas tugas, pengaturan Jadwal Kuliah (dropdown matkul/custom), serta Jadwal Belajar mandiri dengan saran slot anti-bentrok."],
             ["Projector IPK", "Menghitung IPS dan IPK dari nilai aktif serta riwayat semester berbasis input IPS dan SKS."],
             ["Optimizer & Kalkulator UAS", "Menghitung kombinasi nilai target IPK dan skor minimal UAS sesuai bobot komponen per mata kuliah."],
-            ["Simulasi Absen", "Menghitung dampak tambahan hadir, izin, atau alpa tanpa mengubah data asli."],
-            ["Cari Materi & Graf", "Mencari materi multi-kata toleran salah ketik dan menampilkan hubungan antar-materi."],
-            ["Konverter PDF", "Mengubah gambar atau teks menjadi berkas PDF (mendukung font Times dan ukuran kertas F4)."],
+            ["Materi & Graf", "Menampilkan arsip materi sekaligus pencarian multi-kata toleran salah ketik (Cocok/Mendekati) dan peta hubungan antar-materi."],
+            ["Unduhan", "Konfirmasi & pilih lokasi simpan saat mengunduh materi serta mencatat nama berkas, path, dan sumber unduhan."],
+            ["Konverter PDF", "Mengubah gambar atau teks menjadi berkas PDF lengkap dengan Pratinjau Langsung (Live Preview) lembar halaman, font Times, dan ukuran kertas F4."],
         ],
     )
     b.add_h2("3. Prosedur Instalasi & Penggunaan")
     b.add_bullets([
-        "Jalur 1 — Pengguna Akhir (Installer Windows): Unduh UPI-Hub-Setup-1.0.1.exe dari GitHub Releases, jalankan installer (jika muncul peringatan Windows protected your PC / SmartScreen, pilih More info lalu Run anyway), kemudian buka UPI-Hub dari Start Menu atau Desktop.",
+        "Jalur 1 — Pengguna Akhir (Installer Windows & Auto-Update): Unduh UPI-Hub-Setup-1.0.2.exe dari GitHub Releases, jalankan installer (otomatis mendeteksi dan memperbarui instalasi lama tanpa menghapus data lokal; jika muncul SmartScreen pilih More info lalu Run anyway), kemudian buka UPI-Hub dari Start Menu atau Desktop.",
         "Jalur 2 — Pengembang (Source Code): Pasang Python 3.10+, jalankan pip install -r requirements.txt, siapkan MSVC Build Tools atau MinGW g++, jalankan build.bat, lalu buka run.bat.",
-        "Langkah Operasional: Buka tab Akun untuk menyimpan NIM dan kata sandi SSO terenkripsi DPAPI -> buka tab SPOT, masuk, lalu tekan Sinkron SPOT (tekan Batal pada bilah bawah bila ingin menghentikan sync) -> buka tab SIAK lalu tekan Tarik dari SIAK di Radar Akademik -> tekan Ctrl+K atau Alt+U untuk perintah cepat.",
+        "Langkah Operasional: Navigasi kiri terdiri dari Dash, SIAK, SPOT, Sync, Back, Reset, dan Akun. Simpan NIM & sandi SSO di tab Akun (pakai Restart Aplikasi setelah simpan) -> masuk di tab SPOT lalu tekan Sinkron SPOT (tautan eksternal seperti Google Drive otomatis dibuka di browser default Chrome/Edge; tekan Back untuk kembali, Reset jika macet/404) -> atur Jadwal Kuliah dan Jadwal Belajar di Radar Akademik -> tekan Ctrl+K/Alt+U untuk perintah cepat.",
     ])
     b.save(out_path)
 

@@ -1,10 +1,12 @@
 """Audit fungsional end-to-end & regresi P0 untuk C++ Core Engine & Python Bridge."""
 import glob
 import json
+import math
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -21,7 +23,7 @@ def _fallback_fixture() -> dict:
             {"id": "c2", "kode": "TR200", "nama": "PEMROGRAMAN DASAR", "sks": 4, "min_pct": 75, "planned": 16,
              "grade": "", "meetings": ["h"] * 10 + [""] * 6, "komponen": [90, 85, 80, 0]},
             {"id": "c3", "kode": "TR104", "nama": "FISIKA", "sks": 3, "min_pct": 75, "planned": 16,
-             "grade": "", "meetings": ["h"] * 10 + ["s", "a"] + [""] * 4, "komponen": [85, 78, 70, 0]},
+             "grade": "", "meetings": ["h"] * 10 + ["a", "a"] + [""] * 4, "komponen": [85, 78, 70, 0]},
         ],
         "tugas": [],
         "materi": [
@@ -115,24 +117,27 @@ def main():
     assert any(m.get("match_type") == "fuzzy" for m in r_fuzzy["materi_search"]), r_fuzzy["materi_search"]
     print("PASS 3: Smart Materi Explorer akurat (typo='algortima', exact='flowchart', fuzzy='algflw')")
 
-    # 4. Knowledge Graph (hingga MAX_MATERI=512)
+    # 4. Knowledge Graph (hingga MAX_MATERI=1024)
     kg = r["knowledge_graph"]
-    expected_nodes = min(len(d["materi"]), 512)
+    expected_nodes = min(len(d["materi"]), 1024)
     assert len(kg["nodes"]) == expected_nodes and kg["components"] > 0
     if len(d["materi"]) >= 2:
         assert "degree" in kg["nodes"][0]
     print(f"PASS 4: Knowledge Graph akurat ({len(kg['nodes'])}/{len(d['materi'])} node, {len(kg['edges'])} edge, {kg['components']} klaster)")
 
-    # 5. Simulasi What-If via C++ engine.exe --whatif (kedua signature + rounding 84.6% + planned-based max_alpha_left)
+    # 5. Simulasi What-If via C++ engine.exe --whatif (Hadir/Tidak Hadir + kompatibilitas lama + rounding 84.6% + planned-based)
     fisika = next((c for c in d["courses"] if "FISIKA" in c.get("nama", "").upper()), fx["courses"][2])
-    wi1 = engine_bridge.whatif_attendance(fisika, 0, 1, 1)
+    wi1 = engine_bridge.whatif_attendance(fisika, 0, 2)
     assert wi1["ok"] and wi1.get("engine") == "C++17", wi1
     held_now = len([m for m in (fisika.get("meetings") or []) if m in ("h", "s", "i", "a")])
     assert wi1["held"] == held_now + 2 and wi1["safe"] is False, wi1
+    assert wi1["tidak_hadir"] == wi1["alpa"] and wi1["max_absent_left"] == wi1["max_alpha_left"], wi1
 
-    # Signature (state, course_id, add_h, add_i, add_a)
-    wi2 = engine_bridge.whatif_attendance(fx, "c3", 0, 1, 1)
+    # Signature baru (state, course_id, add_h, add_a) & kompatibilitas lama (state, course_id, add_h, add_i, add_a)
+    wi2 = engine_bridge.whatif_attendance(fx, "c3", 0, 2)
+    wi2_legacy = engine_bridge.whatif_attendance(fx, "c3", 0, 1, 1)
     assert wi2["ok"] and wi2.get("engine") == "C++17" and wi2["held"] == 14 and wi2["safe"] is False, wi2
+    assert wi2 == wi2_legacy, (wi2, wi2_legacy)
 
     # Uji batas pembulatan: 11/13 = 84.615% dengan min_pct=85 WAJIB safe=False (bukan dibulatkan jadi 85%!)
     edge_course = {
@@ -140,17 +145,17 @@ def main():
         "sks": 2, "min_pct": 85, "planned": 16,
         "meetings": ["h"] * 11 + ["a", "a"] + [""] * 3,
     }
-    wi_edge = engine_bridge.whatif_attendance(edge_course, 0, 0, 0)
+    wi_edge = engine_bridge.whatif_attendance(edge_course, 0, 0)
     assert wi_edge["ok"] and wi_edge["engine"] == "C++17" and wi_edge["safe"] is False and wi_edge["pct"] < 85.0, wi_edge
 
-    # Uji max_alpha_left berbasis planned=16: baru hadir 1/1 (min 75%) -> jatah alpa = 4x (bukan 0x!)
+    # Uji max_absent_left berbasis planned=16: baru hadir 1/1 (min 75%) -> jatah tidak hadir = 4x (bukan 0x!)
     early_course = {
         "id": "early1", "kode": "ER01", "nama": "AWAL SEMESTER",
         "sks": 2, "min_pct": 75, "planned": 16,
         "meetings": ["h"] + [""] * 15,
     }
-    wi_early = engine_bridge.whatif_attendance(early_course, 0, 0, 0)
-    assert wi_early["ok"] and wi_early["safe"] is True and wi_early["max_alpha_left"] == 4, wi_early
+    wi_early = engine_bridge.whatif_attendance(early_course, 0, 0)
+    assert wi_early["ok"] and wi_early["safe"] is True and wi_early["max_absent_left"] == 4 and wi_early["max_alpha_left"] == 4, wi_early
 
     # Uji course dengan id whitespace-only ("   ") tidak menghasilkan id kosong / gagal lookup
     ws_course = {
@@ -158,10 +163,10 @@ def main():
         "sks": 2, "min_pct": 75, "planned": 16,
         "meetings": ["h"] * 8 + [""] * 8,
     }
-    wi_ws = engine_bridge.whatif_attendance(ws_course, 1, 0, 1)
+    wi_ws = engine_bridge.whatif_attendance(ws_course, 1, 1)
     assert wi_ws["ok"] and wi_ws.get("engine") == "C++17" and wi_ws.get("id") == "c_whatif", wi_ws
-    assert wi_ws["held"] == 10 and wi_ws["hadir"] == 9 and wi_ws["safe"] is True, wi_ws
-    print(f"PASS 5: Simulasi What-If C++ akurat (Fisika -> {wi1['pct']}%, 84.6%<85 safe=False, awal 1/16 jatah alpa={wi_early['max_alpha_left']}x, id whitespace aman)")
+    assert wi_ws["held"] == 10 and wi_ws["hadir"] == 9 and wi_ws["tidak_hadir"] == 1 and wi_ws["safe"] is True, wi_ws
+    print(f"PASS 5: Simulasi What-If C++ akurat (Fisika -> {wi1['pct']}%, 84.6%<85 safe=False, awal 1/16 jatah tidak hadir={wi_early['max_absent_left']}x, id whitespace aman)")
 
     # 6. Synthetic stress test: Doomsday + Merge Sort + Hell-Week (skip done=True) + weekly_load_2d
     now = time.time()
@@ -262,7 +267,7 @@ def main():
     missing_path = os.path.join(tempfile.gettempdir(), "upihub_definitely_missing_12345.tsv")
     p_json = subprocess.run([engine_bridge.ENGINE_EXE, "--json", missing_path], capture_output=True, text=True)
     assert p_json.returncode != 0 and p_json.stderr.strip(), (p_json.returncode, p_json.stderr)
-    p_wi = subprocess.run([engine_bridge.ENGINE_EXE, "--whatif", missing_path, "c1", "0", "0", "0"], capture_output=True, text=True)
+    p_wi = subprocess.run([engine_bridge.ENGINE_EXE, "--whatif", missing_path, "c1", "0", "0"], capture_output=True, text=True)
     assert p_wi.returncode != 0 and p_wi.stderr.strip(), (p_wi.returncode, p_wi.stderr)
     print("PASS 11: Regresi file input hilang return non-zero + stderr lulus")
 
@@ -330,7 +335,250 @@ def main():
     assert gb4["bobot"] == [10.0, 25.0, 30.0, 35.0], gb4
     print("PASS 14: Kalkulator minimal UAS bobot custom ([15,25,30,30], sum!=100, UAS=0 sentinel, fallback default) lulus")
 
-    print("\nSEMUA 14 AUDIT FUNGSIONAL & REGRESI LULUS!")
+    # 15. Hadir/Tidak Hadir --whatif (4-arg & 5-arg CLI + normalisasi 'i'/'s'->'a' + CLI Menu 4 tanpa Izin/Sakit/Alpha)
+    legacy_course = {
+        "id": "leg1", "kode": "LG01", "nama": "MATKUL LEGACY IS",
+        "sks": 3, "min_pct": 75, "planned": 16,
+        "meetings": ["h"] * 8 + ["i", "s", "a"] + [""] * 5,
+    }
+    wi_leg_kw = engine_bridge.whatif_attendance(legacy_course, add_h=1, add_a=2)
+    wi_leg_fold = engine_bridge.whatif_attendance(legacy_course, add_h=1, add_i=1, add_a=1)
+    assert wi_leg_kw["ok"] and wi_leg_kw["engine"] == "C++17", wi_leg_kw
+    assert wi_leg_kw["hadir"] == 9 and wi_leg_kw["tidak_hadir"] == 5 and wi_leg_kw["alpa"] == 5, wi_leg_kw
+    assert wi_leg_kw["held"] == 14 and wi_leg_kw["max_absent_left"] == wi_leg_kw["max_alpha_left"], wi_leg_kw
+    assert "sakit" not in wi_leg_kw and "izin" not in wi_leg_kw, wi_leg_kw
+    assert wi_leg_kw == wi_leg_fold, (wi_leg_kw, wi_leg_fold)
+    # Uji langsung CLI --whatif 4 argumen vs 5 argumen
+    p_wi4 = subprocess.run([engine_bridge.ENGINE_EXE, "--whatif", cli_tsv, "c3", "1", "2"], capture_output=True, text=True)
+    p_wi5 = subprocess.run([engine_bridge.ENGINE_EXE, "--whatif", cli_tsv, "c3", "1", "1", "1"], capture_output=True, text=True)
+    assert p_wi4.returncode == 0 and p_wi5.returncode == 0, (p_wi4.stderr, p_wi5.stderr)
+    j_wi4, j_wi5 = json.loads(p_wi4.stdout), json.loads(p_wi5.stdout)
+    assert j_wi4 == j_wi5 and j_wi4["hadir"] == 11 and j_wi4["tidak_hadir"] == 4, (j_wi4, j_wi5)
+    # Uji CLI interaktif Menu 4 hanya meminta +H dan +TH (tanpa Izin/Sakit/Alpha)
+    p_menu4 = subprocess.run(
+        [engine_bridge.ENGINE_EXE, cli_tsv],
+        input="4\n1\n1\n2\n0\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=10,
+    )
+    assert p_menu4.returncode == 0, p_menu4.stderr
+    assert "Tambahan Hadir (+H" in p_menu4.stdout and "Tambahan Tidak Hadir (+TH" in p_menu4.stdout, p_menu4.stdout
+    assert "Tambahan Izin" not in p_menu4.stdout and "Tambahan Alpa" not in p_menu4.stdout, p_menu4.stdout
+    assert "Sakit=" not in p_menu4.stdout and "Izin=" not in p_menu4.stdout, p_menu4.stdout
+    print("PASS 15: Hadir/Tidak Hadir (--whatif 4 & 5 arg, normalisasi i/s->a, CLI Menu 4 tanpa Izin/Sakit/Alpha) lulus")
+
+    # 16. Kapasitas baru (MAX_MATKUL=40, MAX_TUGAS=512, MAX_MATERI=1024) & prioritas tugas aktif saat >128 & >512 tugas selesai
+    many_tasks = [
+        {"id": f"done_{i}", "judul": f"Tugas Selesai Lama {i}", "course": "PEMROGRAMAN DASAR",
+         "deadline_ts": now - (i + 1) * 86400, "done": True}
+        for i in range(550)
+    ] + [
+        {"id": "act_1", "judul": "Tugas Aktif Kritis #551", "course": "PEMROGRAMAN DASAR",
+         "deadline_ts": now + 6 * 3600, "done": False},
+        {"id": "act_2", "judul": "Tugas Aktif Mendesak #552", "course": "FISIKA",
+         "deadline_ts": now + 24 * 3600, "done": False},
+    ]
+    st_cap = {
+        "profile": {"target_ipk": 3.5, "history": []},
+        "courses": [
+            {"id": f"mc_{i}", "kode": f"MK{i:02d}", "nama": f"MATA KULIAH KE-{i}", "sks": 2,
+             "min_pct": 75, "planned": 16, "grade": "", "meetings": ["h"] * 8 + [""] * 8}
+            for i in range(30)
+        ],
+        "tugas": many_tasks,
+        "materi": [
+            {"judul": f"Topik Graf Heap {i}", "course": f"MATA KULIAH KE-{i % 30}",
+             "pertemuan": f"Pertemuan {(i % 16) + 1}", "url": f"https://spot.upi.edu/m/{i}", "deskripsi": "Materi uji kapasitas."}
+            for i in range(600)
+        ],
+    }
+    rcap = engine_bridge.run_engine(st_cap, "")
+    assert rcap["ok"], rcap
+    assert len(rcap["grade_breakdown"]) == 30 and len(rcap["doomsday"]["courses"]) == 30, len(rcap["grade_breakdown"])
+    assert rcap["wrapped"]["total_materi"] == 600 and len(rcap["knowledge_graph"]["nodes"]) == 600, rcap["wrapped"]
+    top_ids = [t["id"] for t in rcap["prioritized_tasks"][:2]]
+    assert set(top_ids) == {"act_1", "act_2"}, top_ids
+    assert rcap["hell_weeks"][0] == 2, rcap["hell_weeks"]
+    print("PASS 16: Kapasitas baru (30 matkul, 600 materi di heap, >512 tugas dengan tugas aktif tetap di puncak) lulus")
+
+    # 17. Guard NaN / Inf & tipe data rusak di engine_bridge.py dan engine.cpp
+    st_dirty = {
+        "profile": {"target_ipk": float("nan"), "history": [{"sks": "bad", "points": float("inf")}]},
+        "courses": [
+            {
+                "id": "nan1", "kode": "NN01", "nama": "MATKUL DATA RUSAK",
+                "sks": "bukan_angka", "min_pct": "xx", "planned": "yy", "grade": "",
+                "meetings": ["h", "i", "s", "a", None, 123],
+                "komponen": [float("nan"), float("inf"), float("-inf"), "rusak"],
+                "bobot": [float("nan"), -10, "abc", float("inf")],
+            }
+        ],
+        "tugas": [
+            {"id": "td1", "judul": None, "course": None, "deadline_ts": float("nan"), "est_hours": "bad", "done": False},
+        ],
+        "materi": [],
+    }
+    rdirty = engine_bridge.run_engine(st_dirty, "")
+    assert rdirty["ok"], rdirty
+    gb_d = rdirty["grade_breakdown"][0]
+    for k in ("need_A", "need_AB", "need_B", "need_BC", "need_C"):
+        assert math.isfinite(gb_d[k]), gb_d
+    assert all(math.isfinite(x) for x in gb_d["bobot"]), gb_d
+    # Uji langsung raw TSV berisi literal nan/inf ke engine.exe --json
+    fd_nan, raw_nan_tsv = tempfile.mkstemp(prefix="upihub_nan_", suffix=".tsv")
+    os.close(fd_nan)
+    try:
+        with open(raw_nan_tsv, "w", encoding="utf-8", newline="\n") as f_nan:
+            f_nan.write(
+                "PROFILE\t0\tnan\tinf\n"
+                "COURSE\tn1\tN1\tUJI RAW NAN\t3\t75\t16\t\thhaa\tnan\tinf\t-inf\tnan\tnan\tinf\t-5\t0\n"
+                "TUGAS\tt1\tTugas NaN\tUJI RAW NAN\t3\tnan\t3\t0\t0\n"
+            )
+        p_nan = subprocess.run([engine_bridge.ENGINE_EXE, "--json", raw_nan_tsv], capture_output=True, text=True)
+        assert p_nan.returncode == 0, p_nan.stderr
+        parsed_nan = json.loads(p_nan.stdout)
+        assert math.isfinite(parsed_nan["grade_breakdown"][0]["need_A"]), parsed_nan["grade_breakdown"]
+    finally:
+        try:
+            os.remove(raw_nan_tsv)
+        except OSError:
+            pass
+    print("PASS 17: Guard NaN/Inf & tipe rusak (bridge + raw TSV ke C++ finiteOr) bebas crash/korupsi JSON lulus")
+
+    # 18. Matkul 20 pertemuan (MAX_PERTEMUAN=24) akurat dan identik antara C++ vs Python fallback
+    c20 = {
+        "id": "c20", "kode": "P20", "nama": "PRAKTIKUM 20 SESI",
+        "sks": 3, "min_pct": 75, "planned": 20, "grade": "",
+        "meetings": ["h"] * 16 + ["a"] * 4,
+    }
+    wi20_cpp = engine_bridge.whatif_attendance(c20, 0, 0)
+    wi20_py = engine_bridge._whatif_python_fallback(c20, 0, 0)
+    assert wi20_cpp["ok"] and wi20_cpp["engine"] == "C++17", wi20_cpp
+    assert wi20_cpp["held"] == 20 and wi20_cpp["hadir"] == 16 and wi20_cpp["tidak_hadir"] == 4, wi20_cpp
+    assert wi20_cpp["pct"] == 80.0 and wi20_cpp["safe"] is True, wi20_cpp
+    for k in ("held", "hadir", "tidak_hadir", "alpa", "planned", "pct", "safe", "max_absent_left", "max_alpha_left"):
+        assert wi20_cpp[k] == wi20_py[k], (k, wi20_cpp[k], wi20_py[k])
+    r20 = engine_bridge.run_engine({"profile": {}, "courses": [c20], "tugas": [], "materi": []}, "")
+    assert r20["ok"] and r20["wrapped"]["tot_held"] == 20 and r20["wrapped"]["attendance_pct"] == 80.0, r20["wrapped"]
+    print("PASS 18: Matkul 20 pertemuan akurat (80.0%, tot_held=20, C++ == Python fallback) lulus")
+
+    # 19. wrapped.tot_held == 0 ketika belum ada pertemuan terlaksana
+    st_zero_held = {
+        "profile": {"target_ipk": 3.5, "history": []},
+        "courses": [
+            {"id": "zh1", "kode": "ZH01", "nama": "BELUM MULAI", "sks": 2, "min_pct": 75, "planned": 16, "meetings": [""] * 16},
+        ],
+        "tugas": [], "materi": [],
+    }
+    rzh = engine_bridge.run_engine(st_zero_held, "")
+    assert rzh["ok"] and rzh["wrapped"]["tot_held"] == 0, rzh["wrapped"]
+    print("PASS 19: wrapped.tot_held == 0 saat 0 pertemuan terlaksana lulus")
+
+    # 20. Fallback Python otomatis saat engine.exe hilang, diblokir AV (PermissionError), timeout, atau error
+    orig_exe = engine_bridge.ENGINE_EXE
+    orig_run = subprocess.run
+    try:
+        engine_bridge.ENGINE_EXE = os.path.join(tempfile.gettempdir(), "tidak_ada_engine_999.exe")
+        fb_missing = engine_bridge.whatif_attendance(c20, 1, 1)
+        assert fb_missing["ok"] and fb_missing["engine"] == "python-fallback" and fb_missing["held"] == 22, fb_missing
+
+        engine_bridge.ENGINE_EXE = orig_exe
+
+        def _raise_perm(*_a, **_kw):
+            raise PermissionError("Diblokir antivirus (WinError 225)")
+
+        subprocess.run = _raise_perm
+        fb_av = engine_bridge.whatif_attendance(c20, 1, 1)
+        assert fb_av["ok"] and fb_av["engine"] == "python-fallback" and fb_av["held"] == 22, fb_av
+
+        def _raise_timeout(*_a, **_kw):
+            raise subprocess.TimeoutExpired(cmd="engine.exe", timeout=10)
+
+        subprocess.run = _raise_timeout
+        fb_to = engine_bridge.whatif_attendance(c20, 1, 1)
+        assert fb_to["ok"] and fb_to["engine"] == "python-fallback" and fb_to["held"] == 22, fb_to
+
+        class _BadProc:
+            returncode = 1
+            stdout = ""
+            stderr = "crash"
+
+        subprocess.run = lambda *_a, **_kw: _BadProc()
+        fb_rc = engine_bridge.whatif_attendance(c20, 1, 1)
+        assert fb_rc["ok"] and fb_rc["engine"] == "python-fallback" and fb_rc["held"] == 22, fb_rc
+    finally:
+        engine_bridge.ENGINE_EXE = orig_exe
+        subprocess.run = orig_run
+    print("PASS 20: Fallback Python otomatis (missing / PermissionError AV / Timeout / exit!=0) lulus")
+
+    # 21. cancel_event di engine_bridge.run_engine (pre-set & mid-flight terminate < 1.5s)
+    ev_pre = threading.Event()
+    ev_pre.set()
+    t_pre = time.perf_counter()
+    r_pre = engine_bridge.run_engine(fx, "", cancel_event=ev_pre)
+    assert not r_pre["ok"] and r_pre.get("cancelled") is True and (time.perf_counter() - t_pre) < 0.5, r_pre
+
+    # Mid-flight cancel menggunakan proses sleeper sementara
+    ev_mid = threading.Event()
+    orig_popen = subprocess.Popen
+
+    def _slow_popen(_cmd, **kwargs):
+        return orig_popen([sys.executable, "-c", "import time; time.sleep(10)"], **kwargs)
+
+    timer = threading.Timer(0.15, ev_mid.set)
+    try:
+        subprocess.Popen = _slow_popen
+        timer.start()
+        t_mid = time.perf_counter()
+        r_mid = engine_bridge.run_engine(fx, "", cancel_event=ev_mid)
+        dt_mid = time.perf_counter() - t_mid
+        assert not r_mid["ok"] and r_mid.get("cancelled") is True and dt_mid < 2.0, (dt_mid, r_mid)
+    finally:
+        timer.cancel()
+        subprocess.Popen = orig_popen
+    print(f"PASS 21: cancel_event di run_engine membatalkan proses cepat ({dt_mid*1000:.0f} ms) tanpa menunggu 15s lulus")
+
+    # 22. Dynamic ergonomic study scheduler: hanya matkul yang diinput di Jadwal Kuliah, hindari Jadwal Belajar, & dinamis
+    dyn_st = {
+        "profile": {"target_ipk": 3.5, "history": []},
+        "courses": [
+            {"id": "c1", "kode": "KU1", "nama": "PENDIDIKAN BAHASA INDONESIA", "sks": 2, "meetings": ["h"] * 6},
+            {"id": "c2", "kode": "KU2", "nama": "PENDIDIKAN AGAMA ISLAM", "sks": 2, "meetings": ["h"] * 6},
+            {"id": "c3", "kode": "TR1", "nama": "FISIKA", "sks": 3, "meetings": ["h"] * 6},
+            {"id": "c4", "kode": "TR2", "nama": "PEMROGRAMAN DASAR", "sks": 4, "meetings": ["h"] * 6},
+        ],
+        "tugas": [],
+        "materi": [],
+        "schedule": [
+            {"day": "Senin", "start": "08:00", "end": "10:00", "course": "PENDIDIKAN BAHASA INDONESIA"},
+            {"day": "Kamis", "start": "08:00", "end": "10:00", "course": "PENDIDIKAN BAHASA INDONESIA"},
+            {"day": "Minggu", "start": "08:00", "end": "10:00", "course": "PENDIDIKAN AGAMA ISLAM"},
+        ],
+        "study_schedule": [
+            {"day": "Senin", "start": "19:00", "end": "20:30", "course": "KETERAMPILAN BERBAHASA INGGRIS"},
+        ],
+    }
+    rd1 = engine_bridge.run_engine(dyn_st, "")
+    assert rd1["ok"], rd1
+    rec_names_1 = {s["course"] for s in rd1["study_schedule"]}
+    assert rec_names_1 == {"PENDIDIKAN BAHASA INDONESIA", "PENDIDIKAN AGAMA ISLAM"}, rd1["study_schedule"]
+    assert all(not (s["day"] == "Senin" and s["slot"] == "19:00") for s in rd1["study_schedule"]), rd1["study_schedule"]
+    assert all(s.get("reason") for s in rd1["study_schedule"]), rd1["study_schedule"]
+
+    # Tambah FISIKA di Jadwal Kuliah & pakai BINDO di Jadwal Belajar -> dinamis menyesuaikan!
+    dyn_st["schedule"].append({"day": "Selasa", "start": "13:00", "end": "15:00", "course": "FISIKA"})
+    dyn_st["study_schedule"].append({"day": "Rabu", "start": "19:00", "end": "20:30", "course": "PENDIDIKAN BAHASA INDONESIA"})
+    rd2 = engine_bridge.run_engine(dyn_st, "")
+    assert rd2["ok"], rd2
+    rec_names_2 = {s["course"] for s in rd2["study_schedule"]}
+    assert rec_names_2 == {"FISIKA", "PENDIDIKAN AGAMA ISLAM"}, rd2["study_schedule"]
+    assert all(not (s["day"] == "Rabu" and s["slot"] == "19:00") for s in rd2["study_schedule"]), rd2["study_schedule"]
+    print("PASS 22: Rekomendasi Jadwal Belajar dinamis (khusus matkul Jadwal Kuliah, anti-bentrok Jadwal Belajar, sebar hari) lulus")
+
+    print("\nSEMUA 22 AUDIT FUNGSIONAL & REGRESI LULUS!")
 
 
 if __name__ == "__main__":

@@ -14,9 +14,9 @@
 
 ```text
 ┌─ app.py + ui_qt/ (Python 3 + PySide6 Qt6 Native) ────────────────────┐
-│ • Rail navigasi bulat QPainter (Dash / SIAK / SPOT / Sync / Back / Akun)
-│ • 10 tab dashboard native (Tugas, Materi, Absensi, IPK, Radar, Graph,
-│   Optimizer, Simulasi Absen, Cari Materi, Konverter PDF)
+│ • Rail navigasi bulat QPainter (Dash / SIAK / SPOT / Sync / Back / Reset / Akun)
+│ • 9 tab dashboard native (Tugas, Materi, Unduhan, Absensi, IPK, Radar,
+│   Graph, Optimizer, Konverter PDF)
 │ • Knowledge Graph interaktif QPainter & Command Palette (Ctrl+K/Alt+U)
 │ • Panel SIAK & SPOT terintegrasi (QWebEngineView + DPAPI auto-login)
 │ • Storage JSON per-user di %APPDATA%\upi-hub\data-<NIM>.json
@@ -37,7 +37,7 @@
 | Materi Kuliah | Implementasi Nyata di Kode | Lokasi |
 |---|---|---|
 | **Variabel, Tipe Data, Operator** | Kalkulasi bobot nilai, skor prioritas tugas, probabilitas kelulusan | `engine.cpp`, `academics.py` |
-| **Percabangan (`if/else`, `switch-case`)** | Konversi grade UPI (`A..E`), status absensi (`h/s/i/a`), menu CLI | `gradeIndexToPoints()`, `scoreToGrade()`, `simulasiAbsenRow()` |
+| **Percabangan (`if/else`, `switch-case`)** | Konversi grade UPI (`A..E`), status kehadiran (`h/a` — Hadir / Tidak Hadir), menu CLI | `gradeIndexToPoints()`, `scoreToGrade()`, `simulasiAbsenRow()` |
 | **Perulangan (`for`, `while`, `do-while`)** | Simulasi Monte Carlo `10.000x`, loop iterasi matriks 2D, `do-while` CLI | `runFullJson()`, `runInteractiveCli()` |
 | **Array 1D, 2D & Multidimensi** | Skenario IPK, absensi 16 pertemuan, jadwal belajar, beban mingguan, graf materi, simulasi | `skenario[MAX_MATKUL][7]`, `absen[MAX_MATKUL][16]`, `jadwal[7][13]`, `beban2d[7][3]`, `minggu[16][MAX_MATKUL]`, `adj[MAX_MATERI][MAX_MATERI]`, `simMatrix[10000][MAX_MATKUL]` |
 | **Fungsi, Prosedur & String** | Normalisasi teks pencarian, parsing TSV, JSON escaping, modularisasi hitung | `toLowerStr()`, `trimStr()`, `jsonEscape()`, `splitTab()` |
@@ -46,31 +46,34 @@
 
 ---
 
-## Fitur Utama (v1.0.1)
+## Fitur Utama (v1.0.2)
 
 ### Analitik Studi (C++17 Core Engine)
 - **Radar Akademik, Jadwal Kuliah Hari Ini & Panduan Cepat**: Kartu **Jadwal Kuliah Hari Ini / Kelas Berikutnya** berbasis waktu lokal, ringkasan matkul/SKS/kehadiran semester, serta panduan 3 langkah + tombol **Muat Data Demo** saat aplikasi pertama kali dibuka.
 - **Estimasi Peluang Lulus (10.000x Monte Carlo)**: Simulasi probabilitas kelulusan absensi per mata kuliah.
-- **Knowledge Graph Materi**: Peta keterkaitan antar-materi lintas seluruh mata kuliah memakai *Adjacency Matrix 2D*, *DFS Rekursif*, dan *Force-Directed Physics* (dirender langsung dengan `QPainter`).
-- **GPA & SKS Target Optimizer + Bobot Custom**: *Backtracking rekursif* mencari kombinasi nilai huruf (`A..E`) paling realistis untuk target IPK, dilengkapi **edit bobot komponen (`Absen / Tugas / UTS / UAS %`)** per mata kuliah dan kalkulator minimal skor UAS.
+- **Knowledge Graph Materi (Interaktif & Responsif)**: Peta keterkaitan antar-materi lintas seluruh mata kuliah memakai *Adjacency Matrix 2D*, *DFS Rekursif*, dan *Force-Directed Physics* (`QPainter`), mendukung klik area kosong / klik ulang / `Esc` untuk melepas fokus serta bar filter mata kuliah responsif antara mode *windowed* dan *fullscreen*.
+- **GPA & SKS Target Optimizer (Dinamis `N` + Urutan SKS + Bobot Custom)**: *Backtracking rekursif* mencari kombinasi nilai huruf (`A..E`) paling realistis dengan **batas jumlah kombinasi `N` (`1–100`) yang dapat diatur sendiri**, kolom tabel terurut otomatis dari **SKS terkecil ke terbesar**, dilengkapi **edit bobot komponen (`Absen / Tugas / UTS / UAS %`)** per mata kuliah dan kalkulator minimal skor UAS.
 - **Projector IPK Berbasis IPS**: Input riwayat semester memakai **IPS (`0.00–4.00`) + SKS** dengan konversi mutu otomatis dan pembaruan proyeksi langsung tanpa kehilangan fokus ketik.
-- **Simulasi Aman Bolos (What-If)**: Simulasi non-destruktif dampak `+Hadir / +Izin / +Alpa` tanpa mengubah data asli.
-- **Pencarian Materi Kuliah Multi-Kata**: Pencarian materi lintas mata kuliah mendukung query multi-kata toleran typo (*Levenshtein Distance Rekursif* + *Fuzzy Match*) lengkap dengan cuplikan konteks & highlight kata kunci.
-- **Prioritas Tugas & Jadwal Kuliah SIAK Anti-Bentrok**: Pengurutan tugas (*Merge Sort Rekursif*), dukungan **Tugas Manual** yang tetap aman saat sinkron SPOT, impor jadwal SIAK (`/perkuliahan/jadwal_kuliah`), dan rekomendasi slot belajar mingguan anti-bentrok (`classBusy[7][13]`).
+- **Arsip & Pencarian Materi Multi-Kata (Toleran Typo)**: Terintegrasi langsung di tab **Materi** — mendukung pencarian multi-kata toleran salah ketik (*Levenshtein Distance Rekursif* + *Fuzzy Match*) dengan badge **Cocok / Mendekati** serta cuplikan konteks berhighlight.
+- **Prioritas Tugas, Jadwal Kuliah & Jadwal Belajar Dinamis Anti-Bentrok**: Pengurutan tugas (*Merge Sort Rekursif*), dukungan **Tugas Manual** lengkap dengan **deskripsi/catatan & link pengumpulan** (`Buka Link`) yang tetap aman saat sinkron SPOT, **Jadwal Kuliah** mandiri (pilih mata kuliah dari dropdown SPOT atau ketik manual + ruang), serta **Jadwal Belajar** mandiri dengan deteksi bentrok kuliah dan **rekomendasi slot dinamis berbasis C++ (`jadwal[7][13]`)** khusus untuk mata kuliah di *Jadwal Kuliah* yang otomatis menghindari jam kuliah maupun sesi belajar yang sudah Anda buat.
+- **Tracker Kehadiran Pribadi (16 Pertemuan)**: Semua mata kuliah menampilkan lengkap 16 kotak pertemuan (`Belum / Hadir / Tidak Hadir`) terisi awal dari SPOT dan bebas diklik kapan saja (tersedia tombol *Sesuai Scan SPOT*), dengan sisa jatah tidak hadir konsisten (tidak berkurang selama `Tidak Hadir = 0`) dan warna badge berbasis persentase kehadiran.
 
 ### Portal Akademik & Utilitas
-- **Integrasi Portal SIAK & SPOT**: Sinkronisasi daftar mata kuliah, tugas, materi (aman untuk sync parsial), absensi terkunci SPOT, dan jadwal kuliah SIAK dengan auto-login terenkripsi DPAPI serta **Global Sync Status Bar + tombol Batal** yang terlihat di semua tab.
+- **Integrasi Portal SIAK & SPOT + Reset Sesi & Restart Cepat**: Sinkronisasi daftar mata kuliah, tugas, materi (aman untuk sync parsial), dan data awal tracker absensi 16 pertemuan SPOT dengan auto-login terenkripsi DPAPI, **tombol `Reset` di sidebar** (dan perintah `> reset`) untuk membersihkan cookie sesi basi & memuat ulang portal saat SPOT/SIAK macet atau `404`, **tombol Restart Aplikasi** pasca-simpan akun SSO baru, serta **Global Sync Status Bar + tombol Batal** yang terlihat di semua tab.
+- **Tautan Eksternal di Browser Default & Smart `Back`**: Domain internal UPI (`*.upi.edu`) tetap terbuka di panel portal agar sesi SSO tetap terjaga, sedangkan tautan eksternal (Google Drive, YouTube, Zoom, GitHub, `mailto:`/`tel:`, dll.) otomatis dibuka di **browser default sistem (Chrome/Edge)** tanpa menimpa halaman SPOT/SIAK; tombol **`Back`** otomatis melewati riwayat SSO/eksternal dan fallback ke beranda portal/dashboard.
 - **Laporan PDF**: Tersedia [Laporan Formal Produk](docs/Laporan_Formal_UPI-Hub.pdf), [Panduan Penggunaan](docs/Panduan_ELI5_UPI-Hub.pdf), dan [Panduan Operasional](docs/Dokumentasi_STE100_UPI-Hub.pdf) di folder `docs/`.
-- **Command Palette (`Ctrl+K` / `Alt+U`)**: Akses cepat ke seluruh fitur analitik dan pencarian materi.
-- **Konverter PDF Lokal**: Menggabungkan gambar (berjalan di *background thread* agar UI tetap responsif) atau mengonversi teks/kode ke PDF dengan pilihan font **Helvetica / Courier / Times** (`8–24 pt`) dan ukuran kertas **A4 / Letter / F4** (`pdf_tools.py`).
+- **Command Palette (`Ctrl+K` / `Alt+U`)**: Akses cepat ke seluruh fitur analitik, pencarian materi, dan reset sesi portal (`> reset`).
+- **Konfirmasi Unduhan, Pilih Folder Simpan & Tab `Unduhan`**: Setiap unduhan dari SPOT/SIAK meminta konfirmasi terlebih dahulu lalu membuka dialog pilih lokasi simpan (`Save As`), dan otomatis mencatat nama berkas, path lokal, ukuran, serta sumber unduhan pada tab **Unduhan** lengkap dengan tombol *Buka File*, *Buka Folder*, dan *Buka Sumber*.
+- **Reset Data Akun Fresh**: Tersedia tombol **Hapus Data Akun (Reset Fresh)** di tab Akun untuk menghapus `creds.dpapi`, database JSON lokal, dan sesi login browser agar aplikasi kembali bersih seperti baru.
+- **Konverter PDF Lokal + Pratinjau Langsung (Live Preview)**: Menggabungkan gambar (berjalan di *background thread* agar UI tetap responsif) atau mengonversi teks/kode ke PDF dengan **Pratinjau Langsung (Live Preview)** lembar halaman sebelum disimpan, pilihan font **Helvetica / Courier / Times** (`8–24 pt`), dan ukuran kertas **A4 / Letter / F4** (`pdf_tools.py`).
 
 ---
 
 ## Cara Memasang & Menjalankan
 
-### Jalur 1 — Pengguna Akhir (Installer Windows, Tanpa Install Python/C++)
-1. Unduh **`UPI-Hub-Setup-1.0.1.exe`** dari halaman **GitHub Releases**.
-2. Jalankan installer tersebut dan ikuti langkah pemasangan hingga selesai.
+### Jalur 1 — Pengguna Akhir (Installer Windows & Auto-Update, Tanpa Install Python/C++)
+1. Unduh **`UPI-Hub-Setup-1.0.2.exe`** dari halaman **GitHub Releases**.
+2. Jalankan installer tersebut dan ikuti langkah pemasangan hingga selesai. Jika versi UPI-Hub sebelumnya sudah terpasang, installer otomatis mendeteksi dan melakukan **pembaruan langsung (*in-place update*)** ke `v1.0.2` tanpa menghapus data akademik & kredensial lokal Anda di `%APPDATA%\upi-hub`.
    > **Catatan Windows SmartScreen:** Karena installer rilis proyek akademik ini belum menggunakan sertifikat *code-signing* berbayar, Windows mungkin menampilkan dialog *"Windows protected your PC"*. Klik **More info** lalu klik **Run anyway** untuk melanjutkan instalasi.
 3. Buka **UPI-Hub** langsung dari **Start Menu** atau pintasan **Desktop**.
 

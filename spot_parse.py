@@ -27,6 +27,85 @@ def text_of(node) -> str:
     return " ".join(node.get_text(" ").split())
 
 
+def _is_ascii_digits(s: str) -> bool:
+    """True hanya untuk digit ASCII murni ('0'-'9'), menolak superskrip Unicode seperti '²'."""
+    return isinstance(s, str) and bool(s) and s.isascii() and s.isdigit()
+
+
+_SPOT_REJECT_MARKERS = (
+    "sso.upi.edu/cas/login",
+    "periksa.upi.edu",
+    "keycloak",
+    "502 bad gateway",
+    "503 service unavailable",
+    "504 gateway timeout",
+    "500 internal server error",
+    "404 not found",
+    "419 page expired",
+    "under maintenance",
+    "sedang maintenance",
+    "sedang dalam perbaikan",
+    "just a moment",
+    "cf-browser-verification",
+    "attention required",
+    "access denied",
+    'type="password"',
+    "type='password'",
+)
+
+_SPOT_TUGAS_VALID_MARKERS = (
+    "tgs-item",
+    "data-tugas",
+    "belum ada tugas",
+    "belum ada",
+    "pertemuan",
+    "nav-tabs",
+    "tab-content",
+    "spot.upi.edu",
+    "/mhs/",
+    "font-light",
+    "id_pt",
+    "waktu pengumpulan",
+    "batas waktu",
+    "batas pengumpulan",
+)
+
+_SPOT_MATERI_VALID_MARKERS = (
+    "bjr-badan",
+    "bjr-nama",
+    "pertemuan",
+    "belum ada",
+    "nav-tabs",
+    "tab-content",
+    "spot.upi.edu",
+    "/mhs/",
+    "panel-body",
+    "block4",
+    "font-light",
+    "id_pt",
+)
+
+
+def is_valid_spot_tugas_html(html: str) -> bool:
+    """Validasi bahwa HTML /mhs/tugas adalah halaman SPOT sah (bukan error/maintenance/login)."""
+    if not isinstance(html, str) or not html.strip():
+        return False
+    low = html.lower()
+    if any(bad in low for bad in _SPOT_REJECT_MARKERS):
+        return False
+    return any(ok in low for ok in _SPOT_TUGAS_VALID_MARKERS)
+
+
+def is_valid_spot_materi_html(html: str) -> bool:
+    """Validasi bahwa HTML /mhs/materi adalah halaman SPOT sah (bukan error/maintenance/login)."""
+    if not isinstance(html, str) or not html.strip():
+        return False
+    low = html.lower()
+    if any(bad in low for bad in _SPOT_REJECT_MARKERS):
+        return False
+    return any(ok in low for ok in _SPOT_MATERI_VALID_MARKERS)
+
+
 # ------------------------------------------------------------------
 # Helper dasar
 # ------------------------------------------------------------------
@@ -38,7 +117,7 @@ def course_id(url: str):
     if not parts:
         return None
     last = parts[-1]
-    if not last or last in ("dashboard", "mhs") or not last.isdigit():
+    if not last or last in ("dashboard", "mhs") or not _is_ascii_digits(last):
         return None
     return last
 
@@ -48,13 +127,13 @@ def extract_nim(html: str):
     if BeautifulSoup is None:
         for m in re.finditer(r'class="profile-text"[^>]*>(.*?)</p>', html, re.S):
             for tok in re.sub(r"<[^>]+>", " ", m.group(1)).split():
-                if len(tok) >= 5 and tok.isdigit():
+                if len(tok) >= 5 and _is_ascii_digits(tok):
                     return tok
         return None
     doc = BeautifulSoup(html, "html.parser")
     for p in doc.select("p.profile-text"):
         for tok in text_of(p).split():
-            if len(tok) >= 5 and tok.isdigit():
+            if len(tok) >= 5 and _is_ascii_digits(tok):
                 return tok
     return None
 
@@ -66,7 +145,7 @@ def extract_student_name(html: str) -> str:
     doc = BeautifulSoup(html, "html.parser")
     for p in doc.select("p.profile-text"):
         words = [tok for tok in text_of(p).split()
-                 if not (len(tok) >= 5 and tok.isdigit())]
+                 if not (len(tok) >= 5 and _is_ascii_digits(tok))]
         if words:
             return " ".join(words)
     return ""
@@ -97,7 +176,7 @@ def parse_courses_mhs(html: str, base_url: str = "https://spot.upi.edu") -> list
             cells = [text_of(td) for td in tr.select("td")]
             if len(cells) >= 3:
                 kode = cells[0]
-                if cells[2].isdigit():
+                if _is_ascii_digits(cells[2]):
                     sks = int(cells[2])
             if len(cells) >= 4:
                 dosen = cells[3]
@@ -162,20 +241,29 @@ def parse_deadline_ts(raw: str):
     except ValueError:
         pass
 
-    # Format teks Indonesia: "Rab, 14 Okt 2026 · 10:20 WIB"
-    cleaned = s.split(",")[-1].replace("\u00b7", " ").replace("·", " ")
-    toks = [w for w in cleaned.split() if w.lower() != "wib"]
+    # Format teks Indonesia: "Rab, 14 Okt 2026 · 10:20 WIB" atau "14 Okt 2026, 10:20 WIB"
+    cleaned = re.sub(
+        r"^(?:senin|selasa|rabu|kamis|jumat|jum'at|sabtu|minggu|"
+        r"sen|sel|rab|kam|jum|sab|min|mon|tue|wed|thu|fri|sat|sun)\s*,?\s*",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+    cleaned = cleaned.replace(",", " ").replace("\u00b7", " ").replace("·", " ")
+    toks = [w for w in cleaned.split() if w.lower() not in ("wib", "wita", "wit", "pukul")]
     if len(toks) >= 3:
         try:
+            if not (_is_ascii_digits(toks[0]) and _is_ascii_digits(toks[2])):
+                return None
             day = int(toks[0])
             mon = MONTHS.get(toks[1][:3].lower())
             year = int(toks[2])
             hour, minute, second = 23, 59, 0
             if len(toks) >= 4 and ":" in toks[3]:
                 parts = toks[3].split(":")
-                if len(parts) >= 2:
+                if len(parts) >= 2 and _is_ascii_digits(parts[0]) and _is_ascii_digits(parts[1]):
                     hour, minute = int(parts[0]), int(parts[1])
-                    if len(parts) >= 3 and parts[2].isdigit():
+                    if len(parts) >= 3 and _is_ascii_digits(parts[2]):
                         second = int(parts[2])
             dt = datetime(year, mon, day, hour, minute, second)
             return dt.replace(tzinfo=WIB).timestamp()
@@ -207,9 +295,28 @@ def _find_pertemuan(doc) -> str:
 
 
 def _submitted_from_text(body_lower: str) -> bool:
+    """Cek frasa status terkumpul eksplisit (tanpa 'jawaban anda' agar tidak false-positive instruksi)."""
     return ("sudah dikumpulkan" in body_lower
-            or "sudah mengumpulkan" in body_lower
-            or "jawaban anda" in body_lower)
+            or "sudah mengumpulkan" in body_lower)
+
+
+def _has_submitted_status(container) -> bool:
+    """Deteksi status terkumpul dari class .is-terkirim, elemen status khusus, atau frasa eksplisit."""
+    cls = container.get("class") or []
+    cls_str = " ".join(cls).lower() if isinstance(cls, list) else str(cls).lower()
+    if "is-terkirim" in cls_str:
+        return True
+    if container.select_one("a.modalTugasEdit, .is-terkirim"):
+        return True
+    for st_el in container.select(".tgs-status, .badge, .label, .alert-success, .alert-info"):
+        st_txt = text_of(st_el).lower()
+        if (
+            "sudah dikumpulkan" in st_txt
+            or "sudah mengumpulkan" in st_txt
+            or "terkirim" in st_txt
+        ):
+            return True
+    return _submitted_from_text(text_of(container).lower())
 
 
 def parse_tugas_full(html: str):
@@ -252,9 +359,7 @@ def parse_tugas_full(html: str):
                     tenggat = dd
                     break
 
-        cls = (art.get("class") or [])
-        cls = " ".join(cls).lower() if isinstance(cls, list) else str(cls).lower()
-        submitted = ("is-terkirim" in cls) or _submitted_from_text(text_of(art).lower())
+        submitted = _has_submitted_status(art)
 
         out.append({
             "task_id": task_id,
@@ -304,7 +409,7 @@ def parse_tugas_full(html: str):
         if not tenggat:
             tenggat = "-"
 
-        submitted = _submitted_from_text(text_of(form).lower()) or bool(form.select_one("a.modalTugasEdit"))
+        submitted = _has_submitted_status(form)
 
         out.append({
             "task_id": task_id,
@@ -339,8 +444,14 @@ def _is_nav_link(href: str) -> bool:
 
 
 def _usable_href(href: str) -> bool:
-    low = href.lower()
-    return not (not low or low.startswith("#") or "javascript:" in low or "logout" in low)
+    low = (href or "").strip().lower()
+    if not low or low.startswith("#"):
+        return False
+    if low.startswith(("javascript:", "mailto:", "tel:", "data:")):
+        return False
+    if "javascript:" in low or "logout" in low:
+        return False
+    return True
 
 
 def _is_generic_btn_text(s: str) -> bool:
@@ -364,8 +475,11 @@ def _heading_title(doc):
 
 
 def _absolutize(href: str) -> str:
+    href = (href or "").strip()
     if href.startswith("http://") or href.startswith("https://"):
         return href
+    if href.startswith("//"):
+        return "https:" + href
     if not href.startswith("/"):
         href = "/" + href
     return "https://spot.upi.edu" + href
@@ -478,41 +592,46 @@ def parse_materi(html: str):
 # ------------------------------------------------------------------
 
 def _css_class_hints(doc) -> dict:
-    """Cari warna hijau/merah pada rule CSS inline <style> untuk tiap nama kelas."""
+    """Cari warna hijau (Hadir) / merah-nonhadir (Tidak Hadir) pada rule CSS inline <style>."""
     hints = {}
     css = "\n".join(st.get_text() for st in doc.select("style"))
     for cls, body in re.findall(r"\.([a-zA-Z0-9_-]+)\s*\{([^}]*)\}", css):
         low = body.lower()
         if any(c in low for c in ("#16a34a", "#22c55e", "#10b981", "#2ecc71", "#28a745", "#00c292", "#4caf50", "rgb(34, 197", "rgb(22, 163")):
             hints[cls.lower()] = "h"
-        elif any(c in low for c in ("#dc2626", "#ef4444", "#e74c3c", "#f44336", "#d9534f", "#fb9678", "#e11d48", "rgb(239, 68", "rgb(220, 38")):
+        elif any(c in low for c in (
+            "#dc2626", "#ef4444", "#e74c3c", "#f44336", "#d9534f", "#fb9678", "#e11d48",
+            "rgb(239, 68", "rgb(220, 38",
+            "#f59e0b", "#eab308", "#ffc107", "#3b82f6", "#0284c7", "#0ea5e9",
+        )):
             hints[cls.lower()] = "a"
-        elif any(c in low for c in ("#f59e0b", "#eab308", "#ffc107")):
-            hints[cls.lower()] = "i"
-        elif any(c in low for c in ("#3b82f6", "#0284c7", "#0ea5e9")):
-            hints[cls.lower()] = "s"
     return hints
 
 
 def _classify_tile(el, css_hints: dict) -> str:
+    """Klasifikasi kotak presensi SPOT hanya menjadi 'h' (Hadir), 'a' (Tidak Hadir), atau '' (Belum)."""
     cls_list = [c.lower() for c in (el.get("class") or [])]
     blob = " ".join(cls_list) + " " + (el.get("style") or "").lower() + " " + (el.get("title") or "").lower()
     for k, v in el.attrs.items():
         if str(k).startswith("data-"):
             blob += " " + str(v).lower()
-    if any(w in blob for w in ("tidak", "alpa", "alpha", "absen", "danger", "red", "rose", "merah",
-                                "#dc2626", "#ef4444", "#e74c3c", "#f44336", "#fb9678")):
+    if any(w in blob for w in (
+        "tidak", "alpa", "alpha", "absen", "sakit", "izin", "danger", "red", "rose", "merah",
+        "#dc2626", "#ef4444", "#e74c3c", "#f44336", "#fb9678",
+    )):
         return "a"
-    if "sakit" in blob:
-        return "s"
-    if "izin" in blob:
-        return "i"
-    if any(w in blob for w in ("hadir", "present", "success", "green", "emerald", "hijau",
-                                "#16a34a", "#22c55e", "#10b981", "#2ecc71", "#28a745", "#00c292")):
+    if any(w in blob for w in (
+        "hadir", "present", "success", "green", "emerald", "hijau",
+        "#16a34a", "#22c55e", "#10b981", "#2ecc71", "#28a745", "#00c292",
+    )):
         return "h"
     for c in cls_list:
         if c in css_hints:
-            return css_hints[c]
+            val = css_hints[c]
+            if val == "h":
+                return "h"
+            if val in ("a", "s", "i"):
+                return "a"
     return ""
 
 
@@ -526,27 +645,26 @@ def parse_monitoring(html: str) -> dict:
 
     m = re.search(r"(?:(\d+)\s*%\s*)?hadir\s+(\d+)\s+dari\s+(\d+)", full_txt, re.I)
     if m:
-        if m.group(1) is not None:
+        if m.group(1) is not None and _is_ascii_digits(m.group(1)):
             out["pct"] = int(m.group(1))
-        out["hadir"] = int(m.group(2))
-        out["total_marked"] = int(m.group(3))
+        if _is_ascii_digits(m.group(2)) and _is_ascii_digits(m.group(3)):
+            out["hadir"] = int(m.group(2))
+            out["total_marked"] = int(m.group(3))
 
-    # Prioritas 1: struktur resmi SPOT <ol class="mon-strip"> dengan .mon-titik
+    # Prioritas 1: struktur resmi SPOT <ol class="mon-strip"> dengan .mon-titik (maks 24 pertemuan)
     strip = doc.select("ol.mon-strip .mon-titik")
     if strip:
         slots = {}
         for idx, el in enumerate(strip, 1):
             txt = text_of(el)
-            n = int(txt) if txt.isdigit() else idx
+            n = int(txt) if _is_ascii_digits(txt) else idx
+            if not (1 <= n <= 24):
+                continue
             cls_set = {c.lower() for c in (el.get("class") or [])}
             if "is-hadir" in cls_set:
                 slots[n] = "h"
-            elif "is-tidak" in cls_set or "is-alpa" in cls_set:
+            elif "is-tidak" in cls_set or "is-alpa" in cls_set or "is-sakit" in cls_set or "is-izin" in cls_set:
                 slots[n] = "a"
-            elif "is-sakit" in cls_set:
-                slots[n] = "s"
-            elif "is-izin" in cls_set:
-                slots[n] = "i"
             elif "is-belum" in cls_set or "is-terkunci" in cls_set:
                 slots[n] = ""
             else:
@@ -557,14 +675,14 @@ def parse_monitoring(html: str) -> dict:
             out["meetings"] = [slots.get(i, "") for i in range(1, out["planned"] + 1)]
             return out
 
-    # Prioritas 2: container REKAP KEHADIRAN paling spesifik yang punya kotak nomor 1..20
+    # Prioritas 2: container REKAP KEHADIRAN paling spesifik yang punya kotak nomor 1..24
     box = None
     for cand in doc.find_all(["div", "section", "article"]):
         t = text_of(cand).lower()
         if "rekap kehadiran" in t:
             nums = [
                 el for el in cand.find_all(["a", "span", "div", "li", "button", "small"])
-                if text_of(el).isdigit() and 1 <= int(text_of(el)) <= 20
+                if _is_ascii_digits(text_of(el)) and 1 <= int(text_of(el)) <= 24
                 and not el.find(["a", "span", "div", "li", "button"])
             ]
             if len(nums) >= 4:
@@ -577,9 +695,9 @@ def parse_monitoring(html: str) -> dict:
             if el.find(["a", "span", "div", "li", "button"]):
                 continue
             txt = text_of(el)
-            if txt.isdigit():
+            if _is_ascii_digits(txt):
                 n = int(txt)
-                if 1 <= n <= 20 and n not in slots:
+                if 1 <= n <= 24 and n not in slots:
                     slots[n] = _classify_tile(el, css_hints)
         if slots:
             planned = max(slots.keys())
@@ -588,8 +706,8 @@ def parse_monitoring(html: str) -> dict:
 
     # Fallback numerik kalau kelas CSS kotak tak dikenali tapi teks "hadir X dari Y" terbaca
     marked = sum(1 for x in out["meetings"] if x)
-    if marked == 0 and out["total_marked"] is not None and out["total_marked"] > 0:
-        planned = max(out["planned"], out["total_marked"], 16)
+    if marked == 0 and out["total_marked"] is not None and 0 < out["total_marked"] <= 24:
+        planned = min(24, max(out["planned"], out["total_marked"], 16))
         h_cnt = min(out["hadir"] or 0, out["total_marked"])
         a_cnt = max(0, out["total_marked"] - h_cnt)
         out["planned"] = planned

@@ -2,13 +2,14 @@
 import ctypes
 import os
 import sys
+import threading
 
 if sys.platform == "win32":
     import ctypes.wintypes as _wt
 
 # Wajib diimpor sebelum QApplication dibuat agar WebEngine share OpenGL context.
 from PySide6 import QtWebEngineWidgets  # noqa: F401
-from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal
+from PySide6.QtCore import QObject, QProcess, QThread, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -35,39 +37,50 @@ import credentials  # noqa: E402
 import engine_bridge  # noqa: E402
 import portal_sync  # noqa: E402
 import store  # noqa: E402
+from ui_qt import portal_panel  # noqa: E402
 from ui_qt.portal_panel import PortalPanel  # noqa: E402
 from ui_qt.sidebar import NavRail  # noqa: E402
 from ui_qt.theme import DANGER, DANGER_BG, DANGER_BORDER, HERO_BLUE, MUTED, SUCCESS, WARNING, apply_app_theme  # noqa: E402
-from ui_qt.views_analytics import ExplorerView, GraphView, OptimizerView, RadarView, WhatIfView  # noqa: E402
-from ui_qt.views_main import AbsensiView, IpkView, MateriView, TugasView  # noqa: E402
+from ui_qt.views_analytics import GraphView, OptimizerView, RadarView  # noqa: E402
+from ui_qt.views_main import AbsensiView, IpkView, MateriView, TugasView, UnduhanView  # noqa: E402
 from ui_qt.views_tools import PdfView, SettingsView  # noqa: E402
 from ui_qt.widgets import CommandPaletteDialog, StatCard  # noqa: E402
 
 
 APP_MUTEX_NAME = "UPIHubAppMutex"
+_APP_MUTEX_HANDLE = None
+_ERROR_ALREADY_EXISTS = 183
 _WM_QUERYENDSESSION = 0x0011
 _WM_ENDSESSION = 0x0016
 
 
 def acquire_app_mutex(name: str = APP_MUTEX_NAME):
-    """Buat named Windows mutex agar Inno Setup (AppMutex) mendeteksi proses di tray saat upgrade."""
+    """Buat named Windows mutex & deteksi instance ganda (Inno Setup AppMutex + single-instance).
+
+    Mengembalikan tuple (handle, already_running).
+    """
     if sys.platform != "win32":
-        return None
+        return None, False
     try:
-        k32 = ctypes.windll.kernel32
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         k32.CreateMutexW.argtypes = [ctypes.c_void_p, _wt.BOOL, _wt.LPCWSTR]
         k32.CreateMutexW.restype = _wt.HANDLE
+        ctypes.set_last_error(0)
         handle = k32.CreateMutexW(None, False, name)
-        return handle or None
+        err = ctypes.get_last_error()
+        already_running = bool(handle) and (err == _ERROR_ALREADY_EXISTS)
+        return (handle or None), already_running
     except Exception:
-        return None
+        return None, False
 
 
 def release_app_mutex(handle) -> None:
+    if isinstance(handle, tuple):
+        handle = handle[0]
     if not handle or sys.platform != "win32":
         return
     try:
-        k32 = ctypes.windll.kernel32
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         k32.CloseHandle.argtypes = [_wt.HANDLE]
         k32.CloseHandle.restype = _wt.BOOL
         k32.CloseHandle(handle)
@@ -75,21 +88,40 @@ def release_app_mutex(handle) -> None:
         pass
 
 
+def release_global_app_mutex() -> None:
+    global _APP_MUTEX_HANDLE
+    handle = _APP_MUTEX_HANDLE
+    _APP_MUTEX_HANDLE = None
+    release_app_mutex(handle)
+
+
 class EngineWorker(QObject):
     finished = Signal(dict, str)
+    done = Signal()
 
-    def __init__(self, st: dict, query: str):
+    def __init__(self, st: dict, query: str, cancel_event: threading.Event = None):
         super().__init__()
         self.st = st
         self.query = query
+        self.cancel_event = cancel_event or threading.Event()
+
+    def cancel(self) -> None:
+        self.cancel_event.set()
 
     def run(self) -> None:
-        res = engine_bridge.run_engine(self.st, self.query)
-        self.finished.emit(res, self.query)
+        try:
+            res = engine_bridge.run_engine(self.st, self.query, cancel_event=self.cancel_event)
+            if not self.cancel_event.is_set():
+                self.finished.emit(res, self.query)
+        except Exception as exc:
+            if not self.cancel_event.is_set():
+                self.finished.emit({"ok": False, "error": str(exc)}, self.query)
+        finally:
+            self.done.emit()
 
 
 class _HorizontalTabScroll(QScrollArea):
-    """ScrollArea horizontal tipis untuk bar TabPill agar tidak mendorong minimumSizeHint."""
+    """ScrollArea horizontal standar Fusion untuk bar TabPill agar tidak mendorong minimumSizeHint."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -97,14 +129,8 @@ class _HorizontalTabScroll(QScrollArea):
         self.setFrameShape(QFrame.NoFrame)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.setFixedHeight(46)
-        self.setStyleSheet(
-            "QScrollArea{background:transparent;border:none;}"
-            "QScrollBar:horizontal{height:5px;background:transparent;margin:0px;}"
-            "QScrollBar::handle:horizontal{background:#CBD5E1;border-radius:2px;min-width:28px;}"
-            "QScrollBar::handle:horizontal:hover{background:#94A3B8;}"
-            "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal{width:0px;height:0px;}"
-        )
+        self.setFixedHeight(56)
+        self.setStyleSheet("QScrollArea{background:transparent;border:none;}")
 
     def wheelEvent(self, event) -> None:
         bar = self.horizontalScrollBar()
@@ -121,10 +147,9 @@ class MainWindow(QMainWindow):
         ("radar", "Radar Akademik"),
         ("graph", "Knowledge Graph"),
         ("optimizer", "Optimizer && UAS"),
-        ("whatif", "Simulasi Absen"),
-        ("explorer", "Cari Materi"),
         ("tugas", "Tugas"),
         ("materi", "Materi"),
+        ("unduhan", "Unduhan"),
         ("absensi", "Absensi"),
         ("ipk", "Projector IPK"),
         ("pdf", "Konverter PDF"),
@@ -151,7 +176,11 @@ class MainWindow(QMainWindow):
         self._engine_err = ""
         self._active_syncs: set[str] = set()
         self._sync_messages: dict[str, str] = {}
+        self._spot_sync_is_bg = False
         self._last_hero_sub = "Sinkronisasi SPOT & SIAK siap digunakan."
+        self._reset_toast_timer = QTimer(self)
+        self._reset_toast_timer.setSingleShot(True)
+        self._reset_toast_timer.timeout.connect(self._clear_reset_feedback)
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -186,6 +215,7 @@ class MainWindow(QMainWindow):
         self.lbl_sync_bar.setMinimumWidth(0)
         self.btn_cancel_sync = QPushButton("Batal")
         self.btn_cancel_sync.setFixedHeight(26)
+        self.btn_cancel_sync.setCursor(Qt.PointingHandCursor)
         self.btn_cancel_sync.clicked.connect(self._cancel_active_sync)
         sb_lay.addWidget(self.lbl_sync_bar, 1)
         sb_lay.addWidget(self.btn_cancel_sync)
@@ -199,12 +229,33 @@ class MainWindow(QMainWindow):
         self.spot_panel = PortalPanel(config.SPOT_URL)
         self.settings_view = SettingsView(self.get_store, self.save_store)
 
-        self.siak_panel.downloadFinished.connect(lambda fn: self._notify("Unduhan selesai", f"{fn} tersimpan di Downloads"))
-        self.spot_panel.downloadFinished.connect(lambda fn: self._notify("Unduhan selesai", f"{fn} tersimpan di Downloads"))
+        self.siak_panel.downloadFinished.connect(lambda fn: self._notify("Unduhan selesai", f"{fn} berhasil diunduh"))
+        self.spot_panel.downloadFinished.connect(lambda fn: self._notify("Unduhan selesai", f"{fn} berhasil diunduh"))
+        self.siak_panel.downloadRecorded.connect(self._on_download_recorded)
+        self.spot_panel.downloadRecorded.connect(self._on_download_recorded)
         self.siak_panel.downloadFailed.connect(lambda fn: self._notify("Unduhan gagal", f"Gagal mengunduh {fn}"))
         self.spot_panel.downloadFailed.connect(lambda fn: self._notify("Unduhan gagal", f"Gagal mengunduh {fn}"))
+        self.siak_panel.externalLinkOpened.connect(
+            lambda _u: self._show_reset_feedback(
+                "Tautan eksternal dibuka di browser default", title="UPI-Hub · Tautan Eksternal"
+            )
+        )
+        self.spot_panel.externalLinkOpened.connect(
+            lambda _u: self._show_reset_feedback(
+                "Tautan eksternal dibuka di browser default", title="UPI-Hub · Tautan Eksternal"
+            )
+        )
+        self.siak_panel.pageLoadFailed.connect(
+            lambda u: self._on_portal_load_failed("SIAK", self.siak_panel, u)
+        )
+        self.spot_panel.pageLoadFailed.connect(
+            lambda u: self._on_portal_load_failed("SPOT", self.spot_panel, u)
+        )
         self.settings_view.credentialsUpdated.connect(self._on_creds_updated)
+        self.settings_view.accountDataCleared.connect(self._on_account_data_cleared)
         self.settings_view.backToDash.connect(lambda: self._show_portal("ui"))
+        if hasattr(self.settings_view, "restartRequested"):
+            self.settings_view.restartRequested.connect(self.restart_app)
 
         self.stack.addWidget(self.dash_page)
         self.stack.addWidget(self.siak_panel)
@@ -245,8 +296,8 @@ class MainWindow(QMainWindow):
     def _build_dashboard_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(20, 16, 20, 16)
-        lay.setSpacing(12)
+        lay.setContentsMargins(18, 12, 18, 12)
+        lay.setSpacing(10)
 
         # Error / status banner
         self.err_banner = QLabel("")
@@ -262,7 +313,7 @@ class MainWindow(QMainWindow):
         hero = QFrame()
         hero.setObjectName("HeroBanner")
         hl = QHBoxLayout(hero)
-        hl.setContentsMargins(18, 14, 18, 14)
+        hl.setContentsMargins(16, 11, 16, 11)
 
         left = QVBoxLayout()
         left.setSpacing(2)
@@ -279,9 +330,11 @@ class MainWindow(QMainWindow):
         hl.addLayout(left, 1)
 
         btn_cmd = QPushButton("Perintah Cepat (Ctrl+K)")
+        btn_cmd.setCursor(Qt.PointingHandCursor)
         btn_cmd.clicked.connect(self.open_command_palette)
         self.btn_sync = QPushButton("Sinkron SPOT")
         self.btn_sync.setObjectName("PrimaryBtn")
+        self.btn_sync.setCursor(Qt.PointingHandCursor)
         self.btn_sync.clicked.connect(self.trigger_spot_sync)
         hl.addWidget(btn_cmd)
         hl.addWidget(self.btn_sync)
@@ -301,9 +354,10 @@ class MainWindow(QMainWindow):
         # Sub-Tab Pill Bar (dalam QScrollArea horizontal agar responsif di layar 1366×768)
         self.tab_scroll = _HorizontalTabScroll()
         tab_host = QWidget()
-        tab_host.setStyleSheet("background:transparent;")
+        tab_host.setObjectName("TabHost")
+        tab_host.setStyleSheet("QWidget#TabHost{background:transparent;}")
         tab_bar = QHBoxLayout(tab_host)
-        tab_bar.setContentsMargins(0, 0, 0, 2)
+        tab_bar.setContentsMargins(0, 1, 0, 2)
         tab_bar.setSpacing(6)
         self.tab_btns = {}
         self.tab_stack = QStackedWidget()
@@ -312,10 +366,9 @@ class MainWindow(QMainWindow):
             "radar": RadarView(self.get_store, self.save_store, on_load_demo=self.load_demo_data),
             "graph": GraphView(),
             "optimizer": OptimizerView(self.get_store, self.save_store),
-            "whatif": WhatIfView(self.get_store),
-            "explorer": ExplorerView(),
             "tugas": TugasView(self.get_store, self.save_store),
             "materi": MateriView(self.get_store),
+            "unduhan": UnduhanView(self.get_store, self.save_store),
             "absensi": AbsensiView(self.get_store, self.save_store),
             "ipk": IpkView(self.get_store, self.save_store),
             "pdf": PdfView(),
@@ -329,17 +382,18 @@ class MainWindow(QMainWindow):
         self.views["graph"].requestRefreshEngine.connect(self.run_engine_async)
         self.views["optimizer"].requestRefreshEngine.connect(self.run_engine_async)
         self.views["optimizer"].dataChanged.connect(lambda: self.refresh_all(run_engine=False))
-        self.views["explorer"].openInSpot.connect(self.open_in_spot)
-        self.views["explorer"].searchRequested.connect(self._on_explorer_search)
         self.views["tugas"].openInSpot.connect(self.open_in_spot)
         self.views["tugas"].dataChanged.connect(lambda: self.refresh_all(run_engine=True))
         self.views["materi"].openInSpot.connect(self.open_in_spot)
+        self.views["materi"].searchRequested.connect(self._on_materi_search)
+        self.views["unduhan"].openSource.connect(self.open_in_spot)
         self.views["absensi"].dataChanged.connect(lambda: self.refresh_all(run_engine=True))
         self.views["ipk"].dataChanged.connect(lambda: self.refresh_all(run_engine=True))
 
         for key, label in self.TABS:
             b = QPushButton(label)
             b.setObjectName("TabPill")
+            b.setCursor(Qt.PointingHandCursor)
             b.setProperty("active", key == "radar")
             b.clicked.connect(lambda _=False, k=key: self.switch_tab(k))
             self.tab_btns[key] = b
@@ -377,6 +431,46 @@ class MainWindow(QMainWindow):
                 self.siak_panel.go_back()
             elif idx == 2:
                 self.spot_panel.go_back()
+            elif idx == 3:
+                self._show_portal("ui")
+        elif key == "reset":
+            self.reset_active_portal()
+
+    def _show_reset_feedback(self, msg: str, title: str = "UPI-Hub · Reset Sesi") -> None:
+        if self._active_syncs:
+            self._notify(title, msg)
+            return
+        if getattr(self, "_reset_toast_timer", None) is not None:
+            self._reset_toast_timer.stop()
+        self.btn_cancel_sync.setVisible(False)
+        self.lbl_sync_bar.setText(msg)
+        self.sync_bar.setVisible(True)
+        if getattr(self, "_reset_toast_timer", None) is not None:
+            self._reset_toast_timer.start(3000)
+
+    def _clear_reset_feedback(self) -> None:
+        self.btn_cancel_sync.setVisible(True)
+        if self._active_syncs:
+            rem_msg = next(iter(self._sync_messages.values()), "Menyinkronkan...")
+            self.lbl_sync_bar.setText(rem_msg)
+            self.sync_bar.setVisible(True)
+        else:
+            self.lbl_sync_bar.setText("")
+            self.sync_bar.setVisible(False)
+
+    def reset_active_portal(self) -> None:
+        """Reset sesi portal aktif (atau keduanya saat di Dash/Akun) & muat ulang beranda portal."""
+        cur = self.stack.currentWidget()
+        if cur is self.spot_panel:
+            self.spot_panel.reset_session_and_home(clear_cookies=True)
+            self._show_reset_feedback("Sesi SPOT direset & dimuat ulang...")
+        elif cur is self.siak_panel:
+            self.siak_panel.reset_session_and_home(clear_cookies=True)
+            self._show_reset_feedback("Sesi SIAK direset & dimuat ulang...")
+        else:
+            self.siak_panel.reset_session_and_home(clear_cookies=True)
+            self.spot_panel.reset_session_and_home(clear_cookies=False)
+            self._show_reset_feedback("Sesi portal SPOT & SIAK direset & dimuat ulang...")
 
     def switch_tab(self, key: str) -> None:
         if key not in self.views:
@@ -390,10 +484,32 @@ class MainWindow(QMainWindow):
         if hasattr(self, "tab_scroll") and key in self.tab_btns:
             self.tab_scroll.ensureWidgetVisible(self.tab_btns[key], 24, 0)
 
+    def _on_portal_load_failed(self, portal_name: str, panel: PortalPanel, _url: str) -> None:
+        if self._quitting:
+            return
+        if self.stack.currentWidget() is panel:
+            self._show_reset_feedback(
+                f"Gagal memuat halaman {portal_name}. Periksa koneksi internet atau klik Reset.",
+                title=f"UPI-Hub · {portal_name}",
+            )
+
     def open_in_spot(self, url: str) -> None:
         if not url:
             return
-        self.spot_panel.navigate(url)
+        raw = str(url).strip()
+        qurl = QUrl(raw)
+        scheme = qurl.scheme().lower()
+        if scheme in ("data", "chrome", "javascript", "file", "about", "blob") or scheme not in ("http", "https", "mailto", "tel"):
+            return
+        if not portal_panel.is_internal_portal_url(raw):
+            if portal_panel.open_external_url(raw):
+                self._show_reset_feedback(
+                    "Membuka tautan eksternal di browser default...", title="UPI-Hub · Tautan Eksternal"
+                )
+            return
+        if scheme not in ("http", "https"):
+            return
+        self.spot_panel.navigate(raw)
         self._show_portal("spot")
 
     def open_command_palette(self) -> None:
@@ -402,24 +518,51 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def _on_palette_cmd(self, act: str, arg: str) -> None:
-        if act == "tab":
+        if act == "reset" or arg == "reset":
+            self.reset_active_portal()
+        elif act == "tab":
             self.switch_tab(arg)
         elif act == "search":
-            self.switch_tab("explorer")
-            self.views["explorer"].trigger_search(arg)
+            self.switch_tab("materi")
+            self.views["materi"].trigger_search(arg)
 
-    def _on_explorer_search(self, query: str) -> None:
+    def _on_materi_search(self, query: str) -> None:
         self.lab_query = query
         self.run_engine_async()
 
     def _on_creds_updated(self) -> None:
-        self.siak_panel.reset_login_attempts()
-        self.spot_panel.reset_login_attempts()
+        old_user = self.active_user
         new_user = credentials.detect_initial_user()
-        if new_user != self.active_user:
-            self.active_user = new_user
-            self.spot_session.user = new_user
-            self.refresh_all(run_engine=True)
+        nim_changed = old_user != new_user
+        if nim_changed and self._active_syncs:
+            self._cancel_active_sync()
+        self.active_user = new_user
+        self.spot_session = portal_sync.SpotSyncSession(new_user)
+        self.siak_panel.reset_auto_login_and_reload(clear_cookies=True)
+        self.spot_panel.reset_auto_login_and_reload(clear_cookies=True)
+        self.refresh_all(run_engine=True)
+
+    def _on_account_data_cleared(self) -> None:
+        self._cancel_active_sync()
+        self.active_user = "default"
+        self.lab_data = None
+        self.lab_query = ""
+        self._set_sync_warning("")
+        self.spot_session = portal_sync.SpotSyncSession("default")
+        self.siak_panel.reset_session_and_home(clear_cookies=True)
+        self.spot_panel.reset_session_and_home(clear_cookies=True)
+        self.refresh_all(run_engine=True)
+
+    def _on_download_recorded(self, rec: dict) -> None:
+        if not isinstance(rec, dict):
+            return
+        st = self.get_store()
+        dls = list(st.get("downloads") or [])
+        dls.insert(0, rec)
+        st["downloads"] = dls[:500]
+        self.save_store(st)
+        if "unduhan" in self.views:
+            self.views["unduhan"].refresh()
 
     def refresh_all(self, run_engine: bool = True) -> None:
         st = self.get_store()
@@ -450,9 +593,9 @@ class MainWindow(QMainWindow):
         self.views["radar"].refresh_local()
         self.views["tugas"].refresh()
         self.views["materi"].refresh()
+        self.views["unduhan"].refresh()
         self.views["absensi"].refresh()
         self.views["ipk"].refresh()
-        self.views["whatif"].refresh_courses()
 
         if run_engine:
             self.run_engine_async()
@@ -469,17 +612,19 @@ class MainWindow(QMainWindow):
         self.refresh_all(run_engine=True)
 
     def run_engine_async(self) -> None:
+        if self._quitting:
+            return
         if self._engine_thread is not None and self._engine_thread.isRunning():
             self._engine_pending = True
             return
         self._engine_pending = False
         st = self.get_store()
         thread = QThread(self)
-        worker = EngineWorker(st, self.lab_query)
+        worker = EngineWorker(st, self.lab_query, cancel_event=threading.Event())
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.finished.connect(self._on_engine_done)
-        worker.finished.connect(thread.quit)
+        worker.done.connect(thread.quit)
         thread.finished.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
         thread.finished.connect(self._on_engine_thread_finished)
@@ -504,7 +649,7 @@ class MainWindow(QMainWindow):
         self.views["radar"].update_data(lab)
         self.views["graph"].update_data(lab)
         self.views["optimizer"].update_data(lab)
-        self.views["explorer"].update_data(lab, query)
+        self.views["materi"].update_search_results(lab, query)
 
     def _refresh_err_banner(self) -> None:
         parts = [m for m in (self._sync_warn, self._engine_err) if m]
@@ -527,6 +672,9 @@ class MainWindow(QMainWindow):
         self._set_sync_warning(msg)
 
     def _set_sync_bar(self, active: bool, msg: str = "", mode: str = None) -> None:
+        if getattr(self, "_reset_toast_timer", None) is not None:
+            self._reset_toast_timer.stop()
+        self.btn_cancel_sync.setVisible(True)
         if active:
             if mode:
                 self._active_syncs.add(mode)
@@ -557,6 +705,8 @@ class MainWindow(QMainWindow):
                 cancel_fn()
             self.spot_session.active = False
             self.spot_session.session = None
+            self._spot_sync_is_bg = False
+            self.rail.set_sync_busy(False)
             self.btn_sync.setEnabled(True)
             self.btn_sync.setText("Sinkron SPOT")
             self.lbl_hero_sub.setText(self._last_hero_sub)
@@ -565,9 +715,10 @@ class MainWindow(QMainWindow):
             if callable(cancel_fn):
                 cancel_fn()
             radar = self.views["radar"]
-            radar.btn_siak.setEnabled(True)
-            radar.btn_siak.setText("Tarik dari SIAK")
-            if "siak" in modes:
+            if getattr(radar, "btn_siak", None) is not None:
+                radar.btn_siak.setEnabled(True)
+                radar.btn_siak.setText("Tarik dari SIAK")
+            if "siak" in modes and hasattr(radar, "set_siak_status"):
                 radar.set_siak_status("Penarikan jadwal SIAK dibatalkan.", ok=False)
         self._set_sync_bar(False)
         if "spot" in modes:
@@ -579,7 +730,16 @@ class MainWindow(QMainWindow):
 
     def trigger_spot_sync(self, background: bool = False) -> None:
         if self.spot_session.active:
+            if not background:
+                msg = (
+                    "Sinkronisasi SPOT latar belakang sedang berjalan..."
+                    if self._spot_sync_is_bg
+                    else (self._sync_messages.get("spot") or "Sinkronisasi SPOT sedang berjalan...")
+                )
+                self._set_sync_bar(True, msg, mode="spot")
             return
+        self._spot_sync_is_bg = bool(background)
+        self.rail.set_sync_busy(True)
         if not background:
             self._set_sync_warning("")
             self.btn_sync.setEnabled(False)
@@ -587,25 +747,29 @@ class MainWindow(QMainWindow):
             self._set_sync_bar(True, "Menyinkronkan data SPOT...", mode="spot")
 
         def _prog(msg: str):
-            if not background:
+            if not background or "spot" in self._active_syncs:
                 self.lbl_hero_sub.setText(msg)
                 self._set_sync_bar(True, msg, mode="spot")
 
         def _done(res: dict):
-            if not background:
+            was_bg = self._spot_sync_is_bg
+            had_bar = "spot" in self._active_syncs
+            self._spot_sync_is_bg = False
+            self.rail.set_sync_busy(False)
+            if not was_bg or had_bar:
                 self.btn_sync.setEnabled(True)
                 self.btn_sync.setText("Sinkron SPOT")
                 self._set_sync_bar(False, mode="spot")
             if not res.get("ok"):
                 err = res.get("error") or "Sinkronisasi SPOT gagal."
-                if not background:
+                if not was_bg or had_bar:
                     self.lbl_hero_sub.setText(self._last_hero_sub)
                     self._set_sync_warning(err)
                     if not res.get("cancelled"):
                         self._notify("UPI-Hub · SPOT", err)
                 return
             self.active_user = self.spot_session.user
-            if not background:
+            if not was_bg or had_bar:
                 self._set_sync_warning(res.get("error") or "")
             for n in (res.get("notifications") or [])[:3]:
                 self._notify(n.get("title", "UPI-Hub"), n.get("body", ""))
@@ -615,18 +779,22 @@ class MainWindow(QMainWindow):
 
     def trigger_siak_sync(self) -> None:
         radar = self.views["radar"]
-        radar.btn_siak.setEnabled(False)
-        radar.btn_siak.setText("Menarik...")
-        radar.set_siak_status("Mengambil jadwal kuliah dari halaman SIAK...", ok=True)
+        if getattr(radar, "btn_siak", None) is not None:
+            radar.btn_siak.setEnabled(False)
+            radar.btn_siak.setText("Menarik...")
+        if hasattr(radar, "set_siak_status"):
+            radar.set_siak_status("Mengambil jadwal kuliah dari halaman SIAK...", ok=True)
         self._set_sync_bar(True, "Menarik jadwal kuliah dari SIAK...", mode="siak")
 
         def _done(pages: list, url: str, not_logged_in: bool):
-            radar.btn_siak.setEnabled(True)
-            radar.btn_siak.setText("Tarik dari SIAK")
+            if getattr(radar, "btn_siak", None) is not None:
+                radar.btn_siak.setEnabled(True)
+                radar.btn_siak.setText("Tarik dari SIAK")
             self._set_sync_bar(False, mode="siak")
             st = self.get_store()
             res = portal_sync.apply_siak_pages(st, pages, url, not_logged_in)
-            radar.set_siak_status(res["msg"], ok=res["count"] > 0)
+            if hasattr(radar, "set_siak_status"):
+                radar.set_siak_status(res["msg"], ok=res["count"] > 0)
             if not res.get("cancelled"):
                 self._notify("UPI-Hub · SIAK", res["msg"])
             self.refresh_all(run_engine=True)
@@ -648,13 +816,23 @@ class MainWindow(QMainWindow):
 
     def _stop_background_workers(self) -> None:
         self._engine_pending = False
+        if getattr(self, "_reset_toast_timer", None) is not None:
+            self._reset_toast_timer.stop()
         if getattr(self, "bg_timer", None) is not None:
             self.bg_timer.stop()
+        if self._engine_worker is not None:
+            self._engine_worker.cancel()
+            try:
+                self._engine_worker.finished.disconnect(self._on_engine_done)
+            except Exception:
+                pass
         if self._engine_thread is not None and self._engine_thread.isRunning():
             self._engine_thread.quit()
-            self._engine_thread.wait(2500)
-        if "pdf" in getattr(self, "views", {}):
-            self.views["pdf"].shutdown()
+            self._engine_thread.wait(5000)
+        for view in getattr(self, "views", {}).values():
+            sd = getattr(view, "shutdown", None)
+            if callable(sd):
+                sd()
         self.siak_panel.shutdown()
         self.spot_panel.shutdown()
         PortalPanel.shutdown_profile()
@@ -700,9 +878,31 @@ class MainWindow(QMainWindow):
             self.tray.hide()
         QApplication.quit()
 
+    def restart_app(self) -> None:
+        self._quitting = True
+        self._stop_background_workers()
+        if self.tray:
+            self.tray.hide()
+        release_global_app_mutex()
+        args = [] if getattr(sys, "frozen", False) else [os.path.abspath(__file__)]
+        QProcess.startDetached(sys.executable, args)
+        QApplication.quit()
+
 
 def main() -> int:
-    mutex_handle = acquire_app_mutex()
+    global _APP_MUTEX_HANDLE
+    handle, already_running = acquire_app_mutex()
+    if already_running:
+        release_app_mutex(handle)
+        app = QApplication(sys.argv)
+        apply_app_theme(app)
+        QMessageBox.information(
+            None,
+            "UPI-Hub",
+            "UPI-Hub sudah berjalan. Cek ikon di System Tray pojok kanan bawah.",
+        )
+        return 0
+    _APP_MUTEX_HANDLE = handle
     try:
         app = QApplication(sys.argv)
         apply_app_theme(app)
@@ -711,7 +911,7 @@ def main() -> int:
         win.show()
         return app.exec()
     finally:
-        release_app_mutex(mutex_handle)
+        release_global_app_mutex()
 
 
 if __name__ == "__main__":

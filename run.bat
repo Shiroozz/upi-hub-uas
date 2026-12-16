@@ -4,7 +4,7 @@ cd /d "%~dp0"
 where python >nul 2>&1
 if errorlevel 1 (
   echo [UPI-Hub] Python 3.10+ tidak ditemukan di PATH.
-  echo Pasang Python terlebih dahulu atau gunakan installer UPI-Hub-Setup-1.0.1.exe.
+  echo Pasang Python terlebih dahulu atau gunakan installer UPI-Hub-Setup-1.0.2.exe.
   pause
   exit /b 1
 )

@@ -3,9 +3,12 @@ import re
 import secrets
 from bs4 import BeautifulSoup
 
-DAYS = ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu")
-DAY_RE = re.compile(r"\b(Senin|Selasa|Rabu|Kamis|Jumat|Sabtu)\b", re.IGNORECASE)
-TIME_RANGE_RE = re.compile(r"(\d{1,2}[:.]\d{2})\s*[-–—s/d]+\s*(\d{1,2}[:.]\d{2})")
+DAYS = ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu")
+DAY_RE = re.compile(r"\b(Senin|Selasa|Rabu|Kamis|Jumat|Sabtu|Minggu)\b", re.IGNORECASE)
+TIME_RANGE_RE = re.compile(
+    r"(\d{1,2}[:.]\d{2})\s*(?:[-–—]|\bs/d\b)\s*(\d{1,2}[:.]\d{2})",
+    re.IGNORECASE,
+)
 SINGLE_TIME_RE = re.compile(r"^\s*(\d{1,2}[:.]\d{2})(?::\d{2})?\s*$")
 DOSEN_TITLE_RE = re.compile(
     r"(?:\b(?:Dr|Prof|Ir|Drs|Dra)\.|"
@@ -15,8 +18,29 @@ DOSEN_TITLE_RE = re.compile(
 
 
 def _norm_time(raw: str) -> str:
-    h, m = raw.replace(".", ":").split(":", 1)
-    return f"{int(h):02d}:{int(m):02d}"
+    """Normalisasi 'HH.MM'/'HH:MM' -> 'HH:MM' dengan validasi jam 00..23 & menit 00..59."""
+    if not raw:
+        return ""
+    parts = raw.strip().replace(".", ":").split(":", 1)
+    if len(parts) != 2:
+        return ""
+    h_s, m_s = parts[0].strip(), parts[1].strip()
+    if not (h_s.isascii() and h_s.isdigit() and m_s.isascii() and m_s.isdigit()):
+        return ""
+    h, m = int(h_s), int(m_s)
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        return ""
+    return f"{h:02d}:{m:02d}"
+
+
+def _find_valid_time_range(text: str) -> tuple:
+    """Cari rentang jam pertama yang valid (jam 00..23, menit 00..59)."""
+    for tm in TIME_RANGE_RE.finditer(text or ""):
+        st = _norm_time(tm.group(1))
+        en = _norm_time(tm.group(2))
+        if st and en:
+            return st, en
+    return "", ""
 
 
 def _norm_cells(tr) -> list:
@@ -58,12 +82,19 @@ def _detect_header_map(rows: list) -> tuple:
     return -1, {}
 
 
+def _is_time_cell(cell: str) -> bool:
+    if _find_valid_time_range(cell)[0]:
+        return True
+    sm = SINGLE_TIME_RE.match(cell)
+    return bool(sm and _norm_time(sm.group(1)))
+
+
 def _extract_course_room(cells: list) -> tuple:
     course = ""
     dosen = ""
     room = ""
     for cell in cells:
-        if DAY_RE.search(cell) or TIME_RANGE_RE.search(cell) or SINGLE_TIME_RE.match(cell):
+        if DAY_RE.search(cell) or _is_time_cell(cell):
             continue
         if re.fullmatch(r"\d+", cell) or len(cell) <= 2:
             continue
@@ -79,8 +110,7 @@ def _extract_course_room(cells: list) -> tuple:
         for cell in cells:
             if (
                 not DAY_RE.search(cell)
-                and not TIME_RANGE_RE.search(cell)
-                and not SINGLE_TIME_RE.match(cell)
+                and not _is_time_cell(cell)
                 and not DOSEN_TITLE_RE.search(cell)
                 and len(cell) >= 3
             ):
@@ -96,7 +126,7 @@ def parse_siak_schedule(html: str) -> dict:
     seen = set()
 
     def _add(day: str, start: str, end: str, course: str, room: str, dosen: str = ""):
-        if not course:
+        if not course or not start or not end:
             return
         sig = (day, start, end, course.upper())
         if sig in seen:
@@ -137,27 +167,33 @@ def parse_siak_schedule(html: str) -> dict:
                 continue
             day = dm.group(1).capitalize()
 
-            # Ekstrak jam mulai & selesai
+            # Ekstrak jam mulai & selesai (tervalidasi 00..23 & 00..59)
             start = ""
             end = ""
             if "start" in col_map and "end" in col_map and col_map["start"] < len(cells) and col_map["end"] < len(cells):
                 m1 = SINGLE_TIME_RE.match(cells[col_map["start"]])
                 m2 = SINGLE_TIME_RE.match(cells[col_map["end"]])
                 if m1 and m2:
-                    start = _norm_time(m1.group(1))
-                    end = _norm_time(m2.group(1))
+                    s1 = _norm_time(m1.group(1))
+                    s2 = _norm_time(m2.group(1))
+                    if s1 and s2:
+                        start, end = s1, s2
             if not start:
                 time_src = cells[col_map["time"]] if ("time" in col_map and col_map["time"] < len(cells)) else row_text
-                tm = TIME_RANGE_RE.search(time_src) or TIME_RANGE_RE.search(row_text)
-                if tm:
-                    start = _norm_time(tm.group(1))
-                    end = _norm_time(tm.group(2))
-                else:
-                    singles = [SINGLE_TIME_RE.match(c).group(1) for c in cells if SINGLE_TIME_RE.match(c)]
+                start, end = _find_valid_time_range(time_src)
+                if not start:
+                    start, end = _find_valid_time_range(row_text)
+                if not start:
+                    singles = []
+                    for c in cells:
+                        sm = SINGLE_TIME_RE.match(c)
+                        if sm:
+                            nt = _norm_time(sm.group(1))
+                            if nt:
+                                singles.append(nt)
                     if len(singles) < 2:
                         continue
-                    start = _norm_time(singles[0])
-                    end = _norm_time(singles[1])
+                    start, end = singles[0], singles[1]
 
             if col_map:
                 course = cells[col_map["course"]] if ("course" in col_map and col_map["course"] < len(cells)) else ""
@@ -183,12 +219,10 @@ def parse_siak_schedule(html: str) -> dict:
             if not (12 <= len(txt) <= 200):
                 continue
             dm = DAY_RE.search(txt)
-            tm = TIME_RANGE_RE.search(txt)
-            if not dm or not tm:
+            start, end = _find_valid_time_range(txt)
+            if not dm or not start or not end:
                 continue
             day = dm.group(1).capitalize()
-            start = _norm_time(tm.group(1))
-            end = _norm_time(tm.group(2))
             cleaned = TIME_RANGE_RE.sub("", DAY_RE.sub("", txt)).strip(" |-·:,")
             parts = [p.strip() for p in re.split(r"\s*[|·]\s*", cleaned) if p.strip()]
             course = parts[0] if parts else cleaned

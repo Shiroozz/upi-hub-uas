@@ -4,6 +4,7 @@ Cloudflare memblokir request HTTP langsung, sehingga fetch dilakukan dari dalam
 panel QWebEngineView SPOT yang sudah lolos challenge, lalu diproses oleh
 portal_sync.SpotSyncSession dan modul ini secara lokal di Python.
 """
+import math
 import time
 
 import academics
@@ -80,13 +81,19 @@ def due_notifications(store_data: dict, now_ts: int) -> list:
         if t.get("done") or t.get("notified_due"):
             continue
         ts = t.get("deadline_ts")
-        if not ts:
+        if ts is None or isinstance(ts, bool):
             continue
-        rem = ts - now_ts
+        try:
+            ts_f = float(ts)
+        except (ValueError, TypeError):
+            continue
+        if not math.isfinite(ts_f) or ts_f <= 0:
+            continue
+        rem = ts_f - now_ts
         if 0 < rem <= 86400:
             t["notified_due"] = True
             if store_data.get("notify_enabled", True):
-                jam = (rem + 3599) // 3600
+                jam = int((rem + 3599) // 3600)
                 notes.append({
                     "title": f"Tenggat Hari Ini · {t.get('course', '')}",
                     "body": f"{t.get('judul', '')} — sisa ~{jam} jam ({t.get('tenggat', '')})",
@@ -181,6 +188,10 @@ def apply_scrape(store_data: dict, pages: dict, background: bool) -> dict:
 
     scraped_cids = set()
     seen_task_ids = set()
+    fetched_tugas_topics = set()
+    for pair in (pages.get("fetched_tugas_topics") or ()):
+        if isinstance(pair, (tuple, list)) and len(pair) >= 2:
+            fetched_tugas_topics.add((str(pair[0]).strip(), str(pair[1]).strip()))
     first_seen = {t.get("id") for t in store_data["tugas"]}
 
     courses = pages.get("courses") or {}
@@ -188,30 +199,40 @@ def apply_scrape(store_data: dict, pages: dict, background: bool) -> dict:
 
     for cid, cdata in courses.items():
         name = cdata.get("name") or cid
-        scraped_cids.add(cid)
+        cid_s = str(cid).strip()
+        scraped_cids.add(cid_s)
         chtml = cdata.get("html") or ""
-        for tid in spot_parse.topic_ids(chtml, cid):
-            tdata = topics.get((cid, tid)) or topics.get(f"{cid}|{tid}")
-            tugas_url = f"https://spot.upi.edu/mhs/tugas/{cid}/{tid}"
-            thtml = (tdata or {}).get("tugas")
-            if thtml:
+        for tid in spot_parse.topic_ids(chtml, cid_s):
+            tid_s = str(tid).strip()
+            tdata = topics.get((cid_s, tid_s)) or topics.get(f"{cid_s}|{tid_s}")
+            tugas_url = f"https://spot.upi.edu/mhs/tugas/{cid_s}/{tid_s}"
+            thtml = (tdata or {}).get("tugas") or ""
+            if thtml and spot_parse.is_valid_spot_tugas_html(thtml):
+                fetched_tugas_topics.add((cid_s, tid_s))
                 res = merge_tugas(store_data, spot_parse.parse_tugas_full(thtml),
-                                  cid, tid, name, tugas_url, now_ts,
+                                  cid_s, tid_s, name, tugas_url, now_ts,
                                   is_new_task=lambda k: k not in first_seen)
                 seen_task_ids |= res["seen"]
                 notes.extend(res["notes"])
             if not background:
-                mhtml = (tdata or {}).get("materi")
-                if mhtml:
-                    merge_materi(store_data, spot_parse.parse_materi(mhtml), name, cid=cid, tid=tid)
+                mhtml = (tdata or {}).get("materi") or ""
+                if mhtml and spot_parse.is_valid_spot_materi_html(mhtml):
+                    merge_materi(store_data, spot_parse.parse_materi(mhtml), name, cid=cid_s, tid=tid_s)
 
     # Auto-archive: tugas yang hilang dari SPOT 3x cek berturut-turut
+    # HANYA untuk topik (cid, tid) yang HTML tugasnya benar-benar berhasil & valid di-fetch
+    skipped = {
+        (str(x[0]).strip(), str(x[1]).strip())
+        for x in (pages.get("skipped_topics") or ())
+        if isinstance(x, (tuple, list)) and len(x) >= 2
+    }
     for t in store_data["tugas"]:
-        if t.get("done") or t.get("cid") not in scraped_cids:
+        t_cid = str(t.get("cid") or "").strip()
+        t_tid = str(t.get("tid") or "").strip()
+        if t.get("done") or t_cid not in scraped_cids:
             continue
-        key = (t.get("cid"), t.get("tid"))
-        skipped = pages.get("skipped_topics") or set()
-        if key in skipped:
+        key = (t_cid, t_tid)
+        if key in skipped or key not in fetched_tugas_topics:
             continue
         if t.get("id") not in seen_task_ids:
             t["missing_streak"] = (t.get("missing_streak") or 0) + 1
@@ -229,22 +250,33 @@ def apply_scrape(store_data: dict, pages: dict, background: bool) -> dict:
         course = next((c for c in (store_data.get("courses") or [])
                        if c.get("spot_cid") == cid or c.get("id") == f"spot_{cid}"), None)
         if course and mon.get("meetings"):
-            course["spot_meetings"] = list(mon["meetings"])
-            course["spot_planned"] = mon["planned"]
+            spot_planned = max(16, int(mon.get("planned") or 16), len(mon["meetings"]))
+            spot_padded = list(mon["meetings"])
+            while len(spot_padded) < spot_planned:
+                spot_padded.append("")
+            course["spot_meetings"] = spot_padded
+            course["spot_planned"] = spot_planned
             course["spot_synced"] = True
             if not course.get("manual_attendance"):
-                course["planned"] = mon["planned"]
-                course["meetings"] = list(mon["meetings"])
+                course["planned"] = spot_planned
+                course["meetings"] = list(spot_padded)
             else:
-                # Pertemuan yang sudah terisi resmi di SPOT selalu mengunci slot terkait.
+                # Tracker pribadi: pertahankan catatan manual user; hanya isi slot yang masih kosong dari SPOT.
                 cur_m = list(course.get("meetings") or [])
-                planned = max(int(course.get("planned") or 16), mon["planned"])
+                base_planned = academics._safe_int(course.get("planned"), 16)
+                planned = max(16, base_planned, spot_planned, len(cur_m))
                 while len(cur_m) < planned:
                     cur_m.append("")
-                for i, sm in enumerate(mon["meetings"]):
-                    if i < len(cur_m) and str(sm or "").lower() in ("h", "s", "i", "a"):
-                        cur_m[i] = str(sm).lower()
+                for i, sm in enumerate(spot_padded):
+                    sm_norm = str(sm or "").strip().lower()
+                    cur_norm = str(cur_m[i] or "").strip().lower()
+                    if not cur_norm:
+                        if sm_norm == "h":
+                            cur_m[i] = "h"
+                        elif sm_norm in ("a", "s", "i"):
+                            cur_m[i] = "a"
                 course["meetings"] = cur_m
+                course["planned"] = planned
 
     notes.extend(due_notifications(store_data, now_ts))
 
@@ -270,7 +302,7 @@ def dashboard_payload(store_data: dict, error: str = None, scraping: bool = Fals
         "attendance_courses": [
             {"id": c.get("id"), "nama": c.get("nama", ""),
              "kode": c.get("kode", ""), "dosen": c.get("dosen", ""),
-             "sks": int(c.get("sks") or 0),
+             "sks": max(0, academics._safe_int(c.get("sks"), 0)),
              "grade": (c.get("grade") or "").strip().upper(),
              "meetings": c.get("meetings") or [],
              "spot_meetings": c.get("spot_meetings") or [],

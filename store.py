@@ -5,7 +5,10 @@ disimpan dalam satu file JSON per pengguna. Thread-safe via lock.
 """
 import json
 import os
+import shutil
+import tempfile
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 from config import DATA_DIR
@@ -34,46 +37,150 @@ def default_store(user: str = "default") -> dict:
             "nama": "",
             "prodi": "",
             "target_ipk": 3.50,
+            "max_combos": 30,
             # riwayat semester lampau: [{ "term": "2024/1", "sks": 20, "points": 68.0 }]
             # points = jumlah (bobot x sks) semester itu.
             "history": [],
         },
         # --- matkul semester berjalan (untuk IPK projector & absensi) ---
         "courses": [],
-        # --- jadwal kuliah (manual / tarik dari SIAK) ---
+        # --- jadwal kuliah & jadwal belajar ---
         "schedule": [],
+        "study_schedule": [],
         # --- hasil scraping SPOT ---
         "tugas": [],
         "materi": [],
+        "downloads": [],
         "scraped_at": None,
         "notify_enabled": True,
     }
 
 
+def _backup_corrupt(path: str) -> None:
+    """Salin file JSON korup ke <path>.corrupt-<ts>.bak sebelum menimpa."""
+    try:
+        if not os.path.isfile(path):
+            return
+        ts = int(time.time())
+        bak = f"{path}.corrupt-{ts}.bak"
+        idx = 1
+        while os.path.exists(bak) and idx < 1000:
+            bak = f"{path}.corrupt-{ts}-{idx}.bak"
+            idx += 1
+        shutil.copy2(path, bak)
+    except OSError:
+        pass
+
+
 def load(user: str = "default") -> dict:
     path = store_path(user)
+    corrupt = False
+    data = None
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+    except FileNotFoundError:
         data = default_store(user)
-    # pastikan semua kunci ada (migrasi ringan)
+    except json.JSONDecodeError:
+        corrupt = True
+        data = default_store(user)
+    except OSError:
+        data = default_store(user)
+
+    if not isinstance(data, dict):
+        corrupt = True
+        data = default_store(user)
+
+    if corrupt:
+        _backup_corrupt(path)
+
+    # pastikan semua kunci ada dan bertipe valid (migrasi & sanitasi ringan)
     base = default_store(user)
     for k, v in base.items():
-        data.setdefault(k, v)
-    data.setdefault("profile", base["profile"])
-    for k, v in base["profile"].items():
-        data["profile"].setdefault(k, v)
+        if k not in data or data[k] is None:
+            data[k] = v
+
+    if not isinstance(data.get("user"), str) or not data.get("user").strip():
+        data["user"] = user
+
+    if not isinstance(data.get("profile"), dict):
+        data["profile"] = dict(base["profile"])
+    else:
+        for k, v in base["profile"].items():
+            if k not in data["profile"] or data["profile"][k] is None:
+                data["profile"][k] = v
+        if not isinstance(data["profile"].get("history"), list):
+            data["profile"]["history"] = []
+        else:
+            data["profile"]["history"] = [
+                h for h in data["profile"]["history"] if isinstance(h, dict)
+            ]
+
+    for list_key in ("courses", "schedule", "study_schedule", "tugas", "materi", "downloads"):
+        if not isinstance(data.get(list_key), list):
+            data[list_key] = []
+        else:
+            data[list_key] = [x for x in data[list_key] if isinstance(x, dict)]
+
+    if not isinstance(data.get("notify_enabled"), bool):
+        data["notify_enabled"] = bool(data.get("notify_enabled", True))
     return data
 
 
 def save(data: dict) -> None:
     with _LOCK:
         path = store_path(data.get("user") or "default")
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, path)
+        dir_path = os.path.dirname(path)
+        os.makedirs(dir_path, exist_ok=True)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=dir_path,
+                prefix=f".{os.path.basename(path)}.",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                tmp_path = f.name
+                json.dump(data, f, ensure_ascii=False, indent=1)
+                f.flush()
+            last_err = None
+            for attempt in range(3):
+                try:
+                    os.replace(tmp_path, path)
+                    tmp_path = None
+                    return
+                except (PermissionError, OSError) as exc:
+                    last_err = exc
+                    if attempt < 2:
+                        time.sleep(0.05 * (attempt + 1))
+            raise last_err
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+
+def delete_account_data(user: str = "default") -> list:
+    """Hapus file JSON database lokal untuk akun aktif (dan data-default.json bila ada) agar kembali fresh."""
+    removed = []
+    targets = []
+    for u in (user or "default", "default"):
+        p = store_path(u)
+        if p not in targets:
+            targets.append(p)
+    with _LOCK:
+        for path in targets:
+            try:
+                if os.path.isfile(path):
+                    os.remove(path)
+                    removed.append(path)
+            except OSError:
+                pass
+    return removed
 
 
 def build_demo_state(user: str = "default") -> dict:
@@ -121,7 +228,7 @@ def build_demo_state(user: str = "default") -> dict:
             "grade": "",
             "planned": 16,
             "min_pct": 75,
-            "meetings": ["h", "h", "h", "h", "h", "h", "h", "h", "h", "s", "h", "h", "", "", "", ""],
+            "meetings": ["h", "h", "h", "h", "h", "h", "h", "h", "h", "a", "h", "h", "", "", "", ""],
             "komponen": [92.0, 86.0, 82.0, 0.0],
             "bobot": [10, 25, 30, 35],
             "demo": True,
@@ -136,7 +243,7 @@ def build_demo_state(user: str = "default") -> dict:
             "grade": "",
             "planned": 16,
             "min_pct": 75,
-            "meetings": ["h", "h", "a", "h", "a", "h", "h", "i", "h", "h", "", "", "", "", "", ""],
+            "meetings": ["h", "h", "a", "h", "a", "h", "h", "a", "h", "h", "", "", "", "", "", ""],
             "komponen": [70.0, 74.0, 68.0, 0.0],
             "bobot": [10, 25, 30, 35],
             "demo": True,
@@ -151,7 +258,7 @@ def build_demo_state(user: str = "default") -> dict:
             "grade": "",
             "planned": 16,
             "min_pct": 75,
-            "meetings": ["h", "h", "h", "a", "h", "h", "h", "i", "h", "h", "h", "", "", "", "", ""],
+            "meetings": ["h", "h", "h", "a", "h", "h", "h", "a", "h", "h", "h", "", "", "", "", ""],
             "komponen": [82.0, 78.0, 75.0, 0.0],
             "bobot": [10, 25, 30, 35],
             "demo": True,
@@ -166,7 +273,7 @@ def build_demo_state(user: str = "default") -> dict:
             "grade": "",
             "planned": 16,
             "min_pct": 75,
-            "meetings": ["h", "h", "h", "h", "h", "h", "h", "h", "i", "h", "h", "h", "", "", "", ""],
+            "meetings": ["h", "h", "h", "h", "h", "h", "h", "h", "a", "h", "h", "h", "", "", "", ""],
             "komponen": [90.0, 85.0, 80.0, 0.0],
             "bobot": [10, 25, 30, 35],
             "demo": True,
@@ -196,7 +303,7 @@ def build_demo_state(user: str = "default") -> dict:
             "grade": "AB",
             "planned": 16,
             "min_pct": 75,
-            "meetings": ["h", "h", "h", "h", "h", "h", "h", "h", "h", "s", "h", "h", "", "", "", ""],
+            "meetings": ["h", "h", "h", "h", "h", "h", "h", "h", "h", "a", "h", "h", "", "", "", ""],
             "komponen": [92.0, 86.0, 84.0, 82.0],
             "bobot": [10, 25, 30, 35],
             "demo": True,

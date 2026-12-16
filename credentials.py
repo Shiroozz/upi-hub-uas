@@ -4,8 +4,13 @@ import ctypes.wintypes as wt
 import glob
 import json
 import os
+import tempfile
+import threading
+import time
 
 import config
+
+_CRED_LOCK = threading.Lock()
 
 
 class DATA_BLOB(ctypes.Structure):
@@ -100,20 +105,49 @@ def cred_file_path() -> str:
 
 
 def save_credentials(nim: str, password: str) -> bool:
-    os.makedirs(config.DATA_DIR, exist_ok=True)
-    payload = json.dumps({"nim": nim, "password": password}).encode("utf-8")
-    path = cred_file_path()
-    tmp = path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(protect(payload))
-    os.replace(tmp, path)
-    return True
+    with _CRED_LOCK:
+        os.makedirs(config.DATA_DIR, exist_ok=True)
+        payload = json.dumps({"nim": nim, "password": password}).encode("utf-8")
+        encrypted = protect(payload)
+        path = cred_file_path()
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=config.DATA_DIR,
+                prefix=".creds.",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                tmp_path = f.name
+                f.write(encrypted)
+                f.flush()
+            last_err = None
+            for attempt in range(3):
+                try:
+                    os.replace(tmp_path, path)
+                    tmp_path = None
+                    return True
+                except (PermissionError, OSError) as exc:
+                    last_err = exc
+                    if attempt < 2:
+                        time.sleep(0.05 * (attempt + 1))
+            raise last_err
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
 
 
 def load_credentials():
     try:
         with open(cred_file_path(), "rb") as f:
-            return json.loads(unprotect(f.read()).decode("utf-8"))
+            parsed = json.loads(unprotect(f.read()).decode("utf-8"))
+        if not isinstance(parsed, dict):
+            return None
+        return parsed
     except FileNotFoundError:
         return None
     except Exception:
@@ -121,15 +155,16 @@ def load_credentials():
 
 
 def clear_credentials() -> None:
-    try:
-        os.remove(cred_file_path())
-    except FileNotFoundError:
-        pass
+    with _CRED_LOCK:
+        try:
+            os.remove(cred_file_path())
+        except FileNotFoundError:
+            pass
 
 
 def detect_initial_user() -> str:
     creds = load_credentials()
-    if creds and creds.get("nim"):
+    if isinstance(creds, dict) and creds.get("nim"):
         return str(creds["nim"]).strip()
     pattern = os.path.join(config.DATA_DIR, "data-*.json")
     candidates = []

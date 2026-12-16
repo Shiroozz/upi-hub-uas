@@ -69,11 +69,22 @@ def cache_get(fid: str):
         return _PDF_CACHE.get(fid)
 
 
+_WIN_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
 def sanitize_filename(name: str, default: str = "dokumen-upi.pdf") -> str:
     name = os.path.basename((name or "").strip())
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", name).strip(" .")
     if not name:
         name = default
+    stem, _ = os.path.splitext(name)
+    base_stem = stem.split(".", 1)[0].strip().upper()
+    if base_stem in _WIN_RESERVED_NAMES:
+        name = "file_" + name
     if not name.lower().endswith(".pdf"):
         name += ".pdf"
     return name
@@ -158,6 +169,8 @@ def _parse_jpeg_info(data: bytes):
             break
         if marker in sof_markers and seg_len >= 8:
             h, w, comps = struct.unpack(">HHB", data[i + 3:i + 8])
+            if w <= 0 or h <= 0:
+                raise ValueError("Dimensi JPEG tidak valid")
             return w, h, comps
         i += seg_len
     raise ValueError("Dimensi JPEG tidak ditemukan")
@@ -177,110 +190,128 @@ def _decode_png_pure(data: bytes) -> dict:
     """Decode PNG 8-bit non-interlaced memakai stdlib Python (zlib + struct)."""
     if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError("Bukan file PNG yang valid")
-    i = 8
-    n = len(data)
-    w = h = bit_depth = color_type = interlace = 0
-    idat = bytearray()
-    palette = None
-    trns = None
-    while i + 8 <= n:
-        clen, ctype = struct.unpack(">I4s", data[i:i + 8])
-        i += 8
-        cdata = data[i:i + clen]
-        i += clen + 4  # lewati CRC
-        if ctype == b"IHDR":
-            w, h, bit_depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", cdata[:13])
-        elif ctype == b"PLTE":
-            palette = cdata
-        elif ctype == b"tRNS":
-            trns = cdata
-        elif ctype == b"IDAT":
-            idat.extend(cdata)
-        elif ctype == b"IEND":
-            break
+    try:
+        i = 8
+        n = len(data)
+        w = h = bit_depth = color_type = interlace = 0
+        idat = bytearray()
+        palette = None
+        trns = None
+        while i + 8 <= n:
+            clen, ctype = struct.unpack(">I4s", data[i:i + 8])
+            i += 8
+            if clen > n - i:
+                raise ValueError("Chunk PNG terpotong atau korup")
+            cdata = data[i:i + clen]
+            i += clen + 4  # lewati CRC
+            if ctype == b"IHDR":
+                if len(cdata) < 13:
+                    raise ValueError("Header IHDR PNG terpotong atau korup")
+                w, h, bit_depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", cdata[:13])
+            elif ctype == b"PLTE":
+                palette = cdata
+            elif ctype == b"tRNS":
+                trns = cdata
+            elif ctype == b"IDAT":
+                idat.extend(cdata)
+            elif ctype == b"IEND":
+                break
 
-    if w <= 0 or h <= 0:
-        raise ValueError("Header PNG tidak valid")
-    if interlace != 0 or bit_depth != 8 or color_type not in (0, 2, 3, 4, 6):
-        raise ValueError("PNG interlaced/16-bit membutuhkan library Pillow (pip install pillow)")
+        if w <= 0 or h <= 0 or (w * h) > 50_000_000:
+            raise ValueError("Header PNG tidak valid")
+        if interlace != 0 or bit_depth != 8 or color_type not in (0, 2, 3, 4, 6):
+            raise ValueError("PNG interlaced/16-bit membutuhkan library Pillow (pip install pillow)")
+        if not idat:
+            raise ValueError("Data gambar PNG kosong atau terpotong")
 
-    raw = zlib.decompress(bytes(idat))
-    bpp = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color_type]
-    stride = w * bpp
-    prev = bytearray(stride)
-    out_rgb = bytearray()
-    pos = 0
-    for _ in range(h):
-        ftype = raw[pos]
-        pos += 1
-        row = bytearray(raw[pos:pos + stride])
-        pos += stride
-        if ftype == 1:  # Sub
-            for x in range(bpp, stride):
-                row[x] = (row[x] + row[x - bpp]) & 0xFF
-        elif ftype == 2:  # Up
-            for x in range(stride):
-                row[x] = (row[x] + prev[x]) & 0xFF
-        elif ftype == 3:  # Average
-            for x in range(stride):
-                left = row[x - bpp] if x >= bpp else 0
-                row[x] = (row[x] + ((left + prev[x]) >> 1)) & 0xFF
-        elif ftype == 4:  # Paeth
-            for x in range(stride):
-                left = row[x - bpp] if x >= bpp else 0
-                up = prev[x]
-                up_left = prev[x - bpp] if x >= bpp else 0
-                row[x] = (row[x] + _paeth(left, up, up_left)) & 0xFF
-        elif ftype != 0:
-            raise ValueError(f"Filter PNG tidak dikenal: {ftype}")
+        raw = zlib.decompress(bytes(idat))
+        bpp = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color_type]
+        stride = w * bpp
+        expected_len = h * (1 + stride)
+        if len(raw) < expected_len:
+            raise ValueError("Data piksel PNG terpotong atau korup")
 
-        if color_type == 2:  # RGB
-            out_rgb.extend(row)
-        elif color_type == 0:  # Grayscale -> RGB
-            for v in row:
-                out_rgb.extend((v, v, v))
-        elif color_type == 4:  # Gray+Alpha -> composite putih
-            for x in range(0, stride, 2):
-                g, a = row[x], row[x + 1]
-                v = (g * a + 255 * (255 - a) + 127) // 255
-                out_rgb.extend((v, v, v))
-        elif color_type == 6:  # RGBA -> composite putih
-            for x in range(0, stride, 4):
-                r, g, b, a = row[x], row[x + 1], row[x + 2], row[x + 3]
-                if a == 255:
+        prev = bytearray(stride)
+        out_rgb = bytearray()
+        pos = 0
+        for _ in range(h):
+            ftype = raw[pos]
+            pos += 1
+            row = bytearray(raw[pos:pos + stride])
+            pos += stride
+            if ftype == 1:  # Sub
+                for x in range(bpp, stride):
+                    row[x] = (row[x] + row[x - bpp]) & 0xFF
+            elif ftype == 2:  # Up
+                for x in range(stride):
+                    row[x] = (row[x] + prev[x]) & 0xFF
+            elif ftype == 3:  # Average
+                for x in range(stride):
+                    left = row[x - bpp] if x >= bpp else 0
+                    row[x] = (row[x] + ((left + prev[x]) >> 1)) & 0xFF
+            elif ftype == 4:  # Paeth
+                for x in range(stride):
+                    left = row[x - bpp] if x >= bpp else 0
+                    up = prev[x]
+                    up_left = prev[x - bpp] if x >= bpp else 0
+                    row[x] = (row[x] + _paeth(left, up, up_left)) & 0xFF
+            elif ftype != 0:
+                raise ValueError(f"Filter PNG tidak dikenal: {ftype}")
+
+            if color_type == 2:  # RGB
+                out_rgb.extend(row)
+            elif color_type == 0:  # Grayscale -> RGB
+                for v in row:
+                    out_rgb.extend((v, v, v))
+            elif color_type == 4:  # Gray+Alpha -> composite putih
+                for x in range(0, stride, 2):
+                    g, a = row[x], row[x + 1]
+                    v = (g * a + 255 * (255 - a) + 127) // 255
+                    out_rgb.extend((v, v, v))
+            elif color_type == 6:  # RGBA -> composite putih
+                for x in range(0, stride, 4):
+                    r, g, b, a = row[x], row[x + 1], row[x + 2], row[x + 3]
+                    if a == 255:
+                        out_rgb.extend((r, g, b))
+                    elif a == 0:
+                        out_rgb.extend((255, 255, 255))
+                    else:
+                        inv = 255 - a
+                        out_rgb.extend((
+                            (r * a + 255 * inv + 127) // 255,
+                            (g * a + 255 * inv + 127) // 255,
+                            (b * a + 255 * inv + 127) // 255,
+                        ))
+            elif color_type == 3:  # Indexed palette
+                if not palette:
+                    raise ValueError("PNG palet tanpa PLTE")
+                plen = len(palette)
+                for idx in row:
+                    po = idx * 3
+                    if po + 2 >= plen:
+                        raise ValueError("Indeks palet PNG di luar batas")
+                    r, g, b = palette[po], palette[po + 1], palette[po + 2]
+                    if trns and idx < len(trns):
+                        a = trns[idx]
+                        inv = 255 - a
+                        r = (r * a + 255 * inv + 127) // 255
+                        g = (g * a + 255 * inv + 127) // 255
+                        b = (b * a + 255 * inv + 127) // 255
                     out_rgb.extend((r, g, b))
-                elif a == 0:
-                    out_rgb.extend((255, 255, 255))
-                else:
-                    inv = 255 - a
-                    out_rgb.extend((
-                        (r * a + 255 * inv + 127) // 255,
-                        (g * a + 255 * inv + 127) // 255,
-                        (b * a + 255 * inv + 127) // 255,
-                    ))
-        elif color_type == 3:  # Indexed palette
-            if not palette:
-                raise ValueError("PNG palet tanpa PLTE")
-            for idx in row:
-                po = idx * 3
-                r, g, b = palette[po], palette[po + 1], palette[po + 2]
-                if trns and idx < len(trns):
-                    a = trns[idx]
-                    inv = 255 - a
-                    r = (r * a + 255 * inv + 127) // 255
-                    g = (g * a + 255 * inv + 127) // 255
-                    b = (b * a + 255 * inv + 127) // 255
-                out_rgb.extend((r, g, b))
-        prev = row
+            prev = row
 
-    return {
-        "w": w,
-        "h": h,
-        "data": zlib.compress(bytes(out_rgb), 6),
-        "filter": "/FlateDecode",
-        "cs": "/DeviceRGB",
-        "bpc": 8,
-    }
+        return {
+            "w": w,
+            "h": h,
+            "data": zlib.compress(bytes(out_rgb), 6),
+            "filter": "/FlateDecode",
+            "cs": "/DeviceRGB",
+            "bpc": 8,
+        }
+    except ValueError:
+        raise
+    except (struct.error, zlib.error, IndexError) as exc:
+        raise ValueError(f"File PNG rusak atau terpotong: {exc}") from exc
 
 
 def _decode_image(raw: bytes, filename: str = "") -> dict:
@@ -313,10 +344,14 @@ def _decode_image(raw: bytes, filename: str = "") -> dict:
     if raw[:2] == b"\xff\xd8":
         w, h, comps = _parse_jpeg_info(raw)
         cs = {1: "/DeviceGray", 3: "/DeviceRGB", 4: "/DeviceCMYK"}.get(comps, "/DeviceRGB")
-        return {
+        info = {
             "w": w, "h": h, "data": raw,
             "filter": "/DCTDecode", "cs": cs, "bpc": 8,
         }
+        if cs == "/DeviceCMYK":
+            # JPEG CMYK (Adobe) tersimpan terbalik; /Decode mencegah warna negatif
+            info["decode"] = "[1 0 1 0 1 0 1 0]"
+        return info
     if raw[:8] == b"\x89PNG\r\n\x1a\n":
         return _decode_png_pure(raw)
 
@@ -331,12 +366,17 @@ def images_to_pdf(
     page_size: str = "a4",
     orientation: str = "auto",
     margin: str = "small",
+    cancel_check=None,
 ) -> tuple:
     """Ubah daftar gambar [{'name': ..., 'bytes': ...}] -> (pdf_bytes, page_count)."""
     if not items:
         raise ValueError("Pilih minimal 1 gambar untuk dikonversi.")
 
-    decoded = [_decode_image(it["bytes"], it.get("name", "")) for it in items]
+    decoded = []
+    for it in items:
+        if cancel_check is not None and cancel_check():
+            raise InterruptedError("Dibatalkan")
+        decoded.append(_decode_image(it["bytes"], it.get("name", "")))
     size_key = (page_size or "a4").strip().lower()
     orient = (orientation or "auto").strip().lower()
     m_pt = MARGINS.get((margin or "small").strip().lower(), 20.0)
@@ -347,6 +387,8 @@ def images_to_pdf(
     page_refs = []
 
     for img in decoded:
+        if cancel_check is not None and cancel_check():
+            raise InterruptedError("Dibatalkan")
         iw, ih = float(img["w"]), float(img["h"])
         if size_key == "fit":
             # Sesuai proporsi gambar (maks lebar 595 pt agar nyaman dibaca)
@@ -385,9 +427,10 @@ def images_to_pdf(
             + b"endstream"
         )
         img_data = img["data"]
+        decode_part = f" /Decode {img['decode']}" if img.get("decode") else ""
         img_obj = (
             f"<< /Type /XObject /Subtype /Image /Width {img['w']} /Height {img['h']} "
-            f"/ColorSpace {img['cs']} /BitsPerComponent {img['bpc']} "
+            f"/ColorSpace {img['cs']}{decode_part} /BitsPerComponent {img['bpc']} "
             f"/Filter {img['filter']} /Length {len(img_data)} >>\nstream\n".encode("ascii")
             + img_data
             + b"\nendstream"
@@ -411,9 +454,15 @@ _UNICODE_MAP = {
 }
 
 
-def _pdf_safe_text(s: str) -> str:
+def _transliterate_text(s: str) -> str:
+    """Transliterasi simbol Unicode ke ASCII/WinAnsi sebelum word-wrap agar lebar baris akurat."""
     for k, v in _UNICODE_MAP.items():
         s = s.replace(k, v)
+    return s
+
+
+def _pdf_safe_text(s: str) -> str:
+    s = _transliterate_text(s)
     out = []
     for ch in s:
         code = ord(ch)
@@ -483,10 +532,10 @@ def text_to_pdf(
 
     lines = []
     for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        expanded = raw_line.replace("\t", "    ")
+        expanded = _transliterate_text(raw_line)
         lines.extend(_wrap_line(expanded, max_chars))
 
-    # Wrap judul panjang & hitung ruang vertikal judul halaman 1 secara akurat
+    # Wrap judul panjang (transliterasi dulu sebelum wrap) & paginasi judul agar tidak menabrak footer
     title_clean = (title or "").strip()
     title_fs = fs + 4
     title_leading = title_fs * 1.25
@@ -495,24 +544,44 @@ def text_to_pdf(
     title_lines = []
     if title_clean:
         for tline in title_clean.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-            t_exp = tline.replace("\t", "    ").strip()
+            t_exp = _transliterate_text(tline).strip()
             if t_exp:
                 title_lines.extend(_wrap_line(t_exp, title_max_chars))
-    title_block_h = (
-        title_fs + (len(title_lines) - 1) * title_leading + 18.0
-        if title_lines else 0.0
-    )
 
-    # Bagi ke halaman
-    footer_space = 26.0
-    pages_lines = []
-    idx = 0
-    while idx < len(lines):
-        top_offset = title_block_h if (idx == 0 and title_lines) else 0.0
-        usable_h = ph - 2 * m_pt - footer_space - top_offset
-        per_page = max(1, int((usable_h - fs) // leading) + 1) if usable_h >= fs else 1
-        pages_lines.append(lines[idx:idx + per_page])
-        idx += per_page
+    footer_y = m_pt * 0.55
+    min_y = max(m_pt, footer_y + 18.0)
+
+    # Susun rencana halaman: setiap elemen adalah (chunk_title_lines, draw_rule, chunk_body_lines)
+    page_specs = []
+    b_idx = 0
+    if title_lines:
+        y_t0 = (ph - m_pt) - title_fs
+        t_per_page = max(1, 1 + int((y_t0 - (min_y + 8.0)) // title_leading))
+        t_idx = 0
+        while t_idx < len(title_lines):
+            chunk_t = title_lines[t_idx:t_idx + t_per_page]
+            t_idx += len(chunk_t)
+            is_last_title = (t_idx >= len(title_lines))
+            if not is_last_title:
+                page_specs.append((chunk_t, False, []))
+            else:
+                y_last_t = y_t0 - (len(chunk_t) - 1) * title_leading
+                y_rule = y_last_t - 8.0
+                y_body0 = y_rule - (fs + 10.0)
+                if y_body0 >= min_y and b_idx < len(lines):
+                    b_fit = 1 + int((y_body0 - min_y) // leading)
+                    page_specs.append((chunk_t, True, lines[b_idx:b_idx + b_fit]))
+                    b_idx += b_fit
+                else:
+                    page_specs.append((chunk_t, True, []))
+
+    y_body_full0 = (ph - m_pt) - fs
+    body_per_page = max(1, 1 + int((y_body_full0 - min_y) // leading))
+    while b_idx < len(lines):
+        page_specs.append(([], False, lines[b_idx:b_idx + body_per_page]))
+        b_idx += body_per_page
+    if not page_specs:
+        page_specs.append(([], False, [""]))
 
     # Objek: 1=Catalog, 2=Pages, 3=FontRegular, 4=FontBold, lalu (Page, Content) per halaman
     objects = [
@@ -522,41 +591,43 @@ def text_to_pdf(
         f"<< /Type /Font /Subtype /Type1 /BaseFont {bold_font} /Encoding /WinAnsiEncoding >>".encode("ascii"),
     ]
     page_refs = []
-    total_pages = len(pages_lines)
+    total_pages = len(page_specs)
 
-    for pno, plines in enumerate(pages_lines, start=1):
+    for pno, (p_title, draw_rule, plines) in enumerate(page_specs, start=1):
         cmds = []
         y = ph - m_pt
-        if pno == 1 and title_lines:
+        if p_title:
             y -= title_fs
             cmds.append(f"BT /F2 {title_fs} Tf {title_leading:.2f} TL {m_pt:.2f} {y:.2f} Td")
-            for ti, tline in enumerate(title_lines):
+            for ti, tline in enumerate(p_title):
                 tsafe = _pdf_safe_text(tline)
                 if ti == 0:
                     cmds.append(f"({tsafe}) Tj")
                 else:
                     cmds.append(f"T* ({tsafe}) Tj")
             cmds.append("ET")
-            y -= (len(title_lines) - 1) * title_leading
-            y -= 8.0
-            cmds.append(f"0.85 0.88 0.92 RG 0.8 w {m_pt:.2f} {y:.2f} m {pw - m_pt:.2f} {y:.2f} l S")
-            y -= (fs + 10.0)
+            y -= (len(p_title) - 1) * title_leading
+            if draw_rule:
+                y -= 8.0
+                cmds.append(f"0.85 0.88 0.92 RG 0.8 w {m_pt:.2f} {y:.2f} m {pw - m_pt:.2f} {y:.2f} l S")
+                y -= (fs + 10.0)
         else:
             y -= fs
 
-        cmds.append(f"BT /F1 {fs} Tf {leading:.2f} TL {m_pt:.2f} {y:.2f} Td")
-        for li, line in enumerate(plines):
-            safe = _pdf_safe_text(line)
-            if li == 0:
-                cmds.append(f"({safe}) Tj")
-            else:
-                cmds.append(f"T* ({safe}) Tj")
-        cmds.append("ET")
+        if plines:
+            cmds.append(f"BT /F1 {fs} Tf {leading:.2f} TL {m_pt:.2f} {y:.2f} Td")
+            for li, line in enumerate(plines):
+                safe = _pdf_safe_text(line)
+                if li == 0:
+                    cmds.append(f"({safe}) Tj")
+                else:
+                    cmds.append(f"T* ({safe}) Tj")
+            cmds.append("ET")
 
         # Nomor halaman di bawah tengah
         foot = f"Halaman {pno} / {total_pages}"
         fx = (pw - len(foot) * 4.5) / 2.0
-        cmds.append(f"0.45 0.50 0.56 rg BT /F1 9 Tf {fx:.2f} {m_pt * 0.55:.2f} Td ({foot}) Tj ET 0 0 0 rg")
+        cmds.append(f"0.45 0.50 0.56 rg BT /F1 9 Tf {fx:.2f} {footer_y:.2f} Td ({foot}) Tj ET 0 0 0 rg")
 
         stream_bytes = ("\n".join(cmds) + "\n").encode("latin-1", errors="replace")
         page_id = len(objects) + 1
